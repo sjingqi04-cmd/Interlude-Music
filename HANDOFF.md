@@ -11,7 +11,7 @@
 | APK | `D:\Interlude-Music\Interlude-Music-custom.apk`（29.36 MB） |
 | 源码包 | `D:\Interlude-Music\Interlude-Music-source.zip`（21.84 MB，1143 文件） |
 | applicationId | `com.interlude.music.debug`（`.debug` 后缀，勿改） |
-| versionCode / versionName | **17 / 1.5.3**（用户明确要求抬版本以便覆盖安装，勿随意回退） |
+| versionCode / versionName | **18 / 1.5.4**（2026-12-01 用户同意从 1.5.3 抬到 1.5.4，勿回退） |
 | minSdk / targetSdk / compileSdk | 26 / 36 / 37 |
 | 签名 | debug keystore，SHA-256 `79fd4d108b55893eb400a42f0b10b8426dfef5d847a5bfaa36197b2b789de47d` |
 | **覆盖安装契约** | 签名 + applicationId + 版本号不变 → 不丢登录/数据。**动这些之前必须问用户** |
@@ -95,7 +95,7 @@ $env:JAVA_HOME="D:\dev\jdk21"; $env:ANDROID_HOME="D:\Android\Sdk"; $env:ANDROID_
 1. **只改默认英文** `app/src/main/res/values/metrolist_strings.xml`；其他语言仅在用户明确要求中文时才动（本项目已破例为中文加过新键）。
 2. **不改 DB schema**、不改 README/markdown（本 `HANDOFF.md` 是用户本次明确要求的交接文档，属例外）。
 3. **不 commit / push**，除非用户明确授权。
-4. **版本号**：AGENTS.md 写「不得 bump」，但用户明确授权过 1.5.2 → 现为 1.5.3。**别再改**，否则覆盖安装会丢登录/数据。
+4. **版本号**：AGENTS.md 写「不得 bump」，用户明确授权过 1.5.2 → 1.5.3 → 1.5.4（2026-12-01）。只能升不能降；覆盖安装需同一签名，否则装不上。
 5. **UI/动效必须贴合原项目风格**（Material 3、既有 spring 规格 `constants/Dimensions.kt`），不要生硬加控件。
    用户多次因"突兀的输入框/数字行"退回，最终睡眠定时只留 Slider。
 6. 目标语言默认中文 `zh-CN`；翻译要免 API key（内置 Free provider）。
