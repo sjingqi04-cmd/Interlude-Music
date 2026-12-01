@@ -54,6 +54,14 @@ class RecognitionOverlay(
     var source by mutableStateOf(readSource())
         private set
 
+    var isMinimized by mutableStateOf(false)
+        private set
+
+    fun toggleMinimized() {
+        isMinimized = !isMinimized
+        view.post { moveTo(params.x, params.y) }
+    }
+
     fun show() {
         MusicRecognitionService.overlayActive = true
         savedStateController.performRestore(null)

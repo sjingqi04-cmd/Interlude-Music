@@ -202,6 +202,7 @@ import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toPersistQueue
 import com.metrolist.music.extensions.toQueue
 import com.metrolist.music.lyrics.LyricsHelper
+import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.PersistPlayerState
 import com.metrolist.music.models.PersistQueue
 import com.metrolist.music.models.toMediaMetadata
@@ -260,6 +261,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
@@ -546,6 +548,136 @@ class MusicService :
 
     // URL cache for stream URLs - class-level so it can be invalidated on errors
     private val songUrlCache = StreamUrlCache()
+    private val formatEntityCache = java.util.concurrent.ConcurrentHashMap<String, FormatEntity>()
+    private val upcomingPrefetchLimit = kotlinx.coroutines.sync.Semaphore(2)
+    private val upcomingPrefetchInFlight = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    /**
+     * 在主线程采集队列中即将播放的最多 [maxUpcomingCount] 首未缓存曲目，
+     * 并于后台低并发异步预解析其流 URL 与媒体格式元数据写入 [songUrlCache] 和数据库，
+     * 从而实现切歌与自动连播时的零网络解析延迟。
+     */
+    private fun scheduleUpcomingStreamPrefetch(maxUpcomingCount: Int = 2) {
+        if (!::player.isInitialized || player.mediaItemCount <= 1) return
+        if (connectivityObserver.networkStatus.value == false) return
+        if (!::audioQuality.isInitialized) return
+
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return
+
+        val lookaheadRepeatMode =
+            if (player.repeatMode == REPEAT_MODE_ONE) {
+                REPEAT_MODE_ALL
+            } else {
+                player.repeatMode
+            }
+        val shuffleEnabled = player.shuffleModeEnabled
+        val currentIndex = player.currentMediaItemIndex
+        if (currentIndex == C.INDEX_UNSET) return
+        val currentId = player.currentMediaItem?.mediaId
+
+        val upcoming = ArrayList<Pair<String, MediaMetadata?>>(maxUpcomingCount)
+        val seen = HashSet<String>(maxUpcomingCount + 1)
+        currentId?.let { seen.add(it) }
+
+        var cursor = currentIndex
+        repeat(maxUpcomingCount * 2) {
+            if (upcoming.size >= maxUpcomingCount) return@repeat
+            val nextIdx = timeline.getNextWindowIndex(cursor, lookaheadRepeatMode, shuffleEnabled)
+            if (nextIdx == C.INDEX_UNSET || nextIdx == currentIndex) return@repeat
+            val item = runCatching { player.getMediaItemAt(nextIdx) }.getOrNull()
+            val scheme = item?.localConfiguration?.uri?.scheme
+            val isLocalUri = scheme == "content" || scheme == "file"
+            if (item != null && !isLocalUri && seen.add(item.mediaId)) {
+                upcoming.add(item.mediaId to item.metadata)
+            }
+            cursor = nextIdx
+        }
+
+        if (upcoming.isEmpty()) return
+        val targetQuality = audioQuality
+
+        upcoming.forEach { (mediaId, metadata) ->
+            if (songUrlCache[mediaId] != null) return@forEach
+            if (upcomingPrefetchInFlight[mediaId]?.isActive == true) return@forEach
+
+            lateinit var job: Job
+            job =
+                scope.launch(Dispatchers.IO + SilentHandler) {
+                    try {
+                        val existingFormat =
+                            formatEntityCache[mediaId]
+                                ?: database.format(mediaId).first()?.also { formatEntityCache[mediaId] = it }
+                        val cachedLength = existingFormat?.contentLength?.takeIf { it > 0L }
+                        if (cachedLength != null) {
+                            val fullyCached =
+                                downloadCache.isCached(mediaId, 0, cachedLength) ||
+                                    playerCache.isCached(mediaId, 0, cachedLength)
+                            if (fullyCached) return@launch
+                        }
+
+                        if (songUrlCache[mediaId] != null) return@launch
+                        val song = database.songEntity(mediaId)
+                        if (song?.isLocal == true) return@launch
+
+                        upcomingPrefetchLimit.withPermit {
+                            if (songUrlCache[mediaId] != null) return@withPermit
+                            val cacheGeneration = songUrlCache.generation(mediaId)
+                            val playbackData =
+                                InnerTubeXPlayer.playerResponseForPlayback(
+                                    videoId = mediaId,
+                                    audioQuality = targetQuality,
+                                    connectivityManager = connectivityManager,
+                                    contentHints =
+                                        ContentHints(
+                                            isExplicit = if (metadata != null) metadata.explicit else song?.explicit,
+                                            isUploaded = if (metadata?.uploadEntityId != null) true else song?.isUploaded,
+                                        ),
+                                ).getOrNull() ?: return@withPermit
+
+                            val format = playbackData.format
+                            songUrlCache.put(
+                                mediaId = mediaId,
+                                url = playbackData.streamUrl,
+                                requestHeaders = playbackData.streamHeaders,
+                                clientName = playbackData.streamClient,
+                                expiresInSeconds = playbackData.streamExpiresInSeconds,
+                                requireBoundedRange = playbackData.requireBoundedRange,
+                                rangeChunkSizeBytes = playbackData.rangeChunkSizeBytes,
+                                useRangeChunks = playbackData.useRangeChunks,
+                                expectedGeneration = cacheGeneration,
+                            )
+
+                            val resolvedFormatEntity =
+                                FormatEntity(
+                                    id = mediaId,
+                                    itag = format.itag,
+                                    mimeType = format.mimeType.substringBefore(";").trim(),
+                                    codecs = format.mimeType.substringAfter("codecs=", "").removeSurrounding("\"").trim(),
+                                    bitrate = format.bitrate,
+                                    sampleRate = format.audioSampleRate,
+                                    contentLength = format.contentLength ?: 0L,
+                                    loudnessDb = playbackData.audioConfig?.loudnessDb,
+                                    perceptualLoudnessDb = playbackData.audioConfig?.perceptualLoudnessDb,
+                                    playbackUrl = playbackData.playbackTracking?.videostatsPlaybackUrl?.baseUrl,
+                                )
+                            formatEntityCache[mediaId] = resolvedFormatEntity
+
+                            runCatching {
+                                database.query {
+                                    if (song != null) {
+                                        upsert(resolvedFormatEntity)
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        upcomingPrefetchInFlight.remove(mediaId, job)
+                    }
+                }
+            upcomingPrefetchInFlight[mediaId] = job
+        }
+    }
 
     // Tracks mediaIds for which a recoverSong() coroutine is currently in flight.
     //
@@ -864,6 +996,7 @@ class MusicService :
                     Timber.tag(TAG).i("RELOADING STREAM: $mediaId at position ${currentPosition}ms")
 
                     songUrlCache.invalidate(mediaId)
+        formatEntityCache.remove(mediaId)
 
                     // CRITICAL: Clear caches synchronously to prevent format parsing errors
                     runBlocking(Dispatchers.IO) {
@@ -918,29 +1051,29 @@ class MusicService :
             updateWidgetUI(player.isPlaying)
         }
 
-        combine(
-            currentMediaMetadata.distinctUntilChangedBy { it?.id },
-            dataStore.data.map { it[ShowLyricsKey] ?: false }.distinctUntilChanged(),
-        ) { mediaMetadata, showLyrics ->
-            mediaMetadata to showLyrics
-        }.collectLatest(scope) { (mediaMetadata, showLyrics) ->
-            if (showLyrics && mediaMetadata != null && lyricsHelper.needsFetch(
-                    database.lyrics(mediaMetadata.id).first(),
-                    mediaMetadata.id,
-                )
-            ) {
-                val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
-                database.query {
-                    upsert(
-                        LyricsEntity(
-                            id = mediaMetadata.id,
-                            lyrics = lyricsWithProvider.lyrics,
-                            provider = lyricsWithProvider.provider,
-                        ),
-                    )
+        // 切歌时自动在后台静默预拉取当前曲目歌词存入数据库，避免用户切换进歌词界面才开始联网等待
+        currentMediaMetadata
+            .distinctUntilChangedBy { it?.id }
+            .collectLatest(scope) { mediaMetadata ->
+                if (mediaMetadata != null &&
+                    lyricsHelper.needsFetch(database.lyrics(mediaMetadata.id).first(), mediaMetadata.id)
+                ) {
+                    runCatching {
+                        val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
+                        database.query {
+                            upsert(
+                                LyricsEntity(
+                                    id = mediaMetadata.id,
+                                    lyrics = lyricsWithProvider.lyrics,
+                                    provider = lyricsWithProvider.provider,
+                                ),
+                            )
+                        }
+                    }.onFailure { throwable ->
+                        Timber.tag(TAG).d(throwable, "Background lyrics prefetch skipped for %s", mediaMetadata.id)
+                    }
                 }
             }
-        }
 
         dataStore.data
             .map { (it[SkipSilenceKey] ?: false) to (it[SkipSilenceInstantKey] ?: false) }
@@ -1450,7 +1583,8 @@ class MusicService :
                     // plays, which removes most of the silence when auto-advancing.
                     DefaultLoadControl
                         .Builder()
-                        .setBufferDurationsMs(50_000, 120_000, 750, 2_000)
+                        .setBufferDurationsMs(45_000, 120_000, 500, 1_500)
+                        .setPrioritizeTimeOverSizeThresholds(true)
                         .build(),
                 )
                 .setHandleAudioBecomingNoisy(true)
@@ -1735,17 +1869,9 @@ class MusicService :
                 }
             }
 
-        // Only SLOT_BACK and SLOT_FORWARD reach the collapsed media controls, and claiming them
-        // displaces previous/next, so shuffle and repeat share one four-state button.
+        // 保持通知栏/锁屏媒体控件的标准上一首与下一首切歌槽位，扩展动作收纳进 SLOT_OVERFLOW
         mediaSession?.setMediaButtonPreferences(
             listOf(
-                CommandButton
-                    .Builder()
-                    .setDisplayName(getString(modeName))
-                    .setIconResId(modeIcon)
-                    .setSessionCommand(CommandTogglePlaybackMode)
-                    .setSlots(CommandButton.SLOT_BACK)
-                    .build(),
                 CommandButton
                     .Builder()
                     .setDisplayName(
@@ -1758,8 +1884,15 @@ class MusicService :
                         ),
                     ).setIconResId(if (isLiked == true) R.drawable.ic_heart else R.drawable.ic_heart_outline)
                     .setSessionCommand(CommandToggleLike)
-                    .setSlots(CommandButton.SLOT_FORWARD)
+                    .setSlots(CommandButton.SLOT_OVERFLOW)
                     .setEnabled(currentSong.value != null)
+                    .build(),
+                CommandButton
+                    .Builder()
+                    .setDisplayName(getString(modeName))
+                    .setIconResId(modeIcon)
+                    .setSessionCommand(CommandTogglePlaybackMode)
+                    .setSlots(CommandButton.SLOT_OVERFLOW)
                     .build(),
                 CommandButton
                     .Builder()
@@ -2005,6 +2138,7 @@ class MusicService :
                 val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
                 applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
             }
+            scheduleUpcomingStreamPrefetch()
         }
     }
 
@@ -2304,6 +2438,7 @@ class MusicService :
                 player.setShuffleOrder(DefaultShuffleOrder(finalOrder, System.currentTimeMillis()))
             }
         }
+        scheduleUpcomingStreamPrefetch()
     }
 
     fun addToQueue(items: List<MediaItem>) {
@@ -2330,6 +2465,7 @@ class MusicService :
             applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
         }
         player.prepare()
+        scheduleUpcomingStreamPrefetch()
     }
 
     fun toggleLibrary() {
@@ -2863,6 +2999,7 @@ class MusicService :
         if (cachedPersistentQueue) {
             saveQueueToDisk()
         }
+        scheduleUpcomingStreamPrefetch()
     }
 
     override fun onPlaybackStateChanged(
@@ -3089,6 +3226,7 @@ class MusicService :
         if (cachedPersistentQueue) {
             saveQueueToDisk()
         }
+        scheduleUpcomingStreamPrefetch()
     }
 
     override fun onRepeatModeChanged(repeatMode: Int) {
@@ -3102,6 +3240,7 @@ class MusicService :
         if (cachedPersistentQueue) {
             saveQueueToDisk()
         }
+        scheduleUpcomingStreamPrefetch()
     }
 
     /**
@@ -3378,6 +3517,7 @@ class MusicService :
         Timber.tag(TAG).d("Performing aggressive cache clear")
 
         songUrlCache.invalidate(mediaId)
+        formatEntityCache.remove(mediaId)
 
         try {
             playerCache.removeResource(mediaId)
@@ -3579,6 +3719,7 @@ class MusicService :
         incrementRetryCount(mediaId)
 
         songUrlCache.invalidate(mediaId)
+        formatEntityCache.remove(mediaId)
         failedStreamClient?.let { InnerTubeXPlayer.markStreamClientFailed(mediaId, it) }
         Timber.tag(TAG).d("Cleared cached URL after $retryReason (client=$failedStreamClient)")
 
@@ -3738,17 +3879,7 @@ class MusicService :
     }
 
     private fun createStreamHttpClient(): OkHttpClient =
-        OkHttpClient
-            .Builder()
-            .proxy(YouTube.proxy)
-            .proxyAuthenticator { _, response ->
-                YouTube.proxyAuth?.let { auth ->
-                    response.request
-                        .newBuilder()
-                        .header("Proxy-Authorization", auth)
-                        .build()
-                } ?: response.request
-            }.build()
+        com.metrolist.music.utils.SharedHttpClient.streamClient()
 
     // Downloads only the start of a song's stream (without touching the playback caches) so
     // automix can analyse songs that have not been cached yet.
@@ -4116,7 +4247,11 @@ class MusicService :
     ): DataSource.Factory {
         return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
-            val storedFormat = runBlocking(Dispatchers.IO) { database.format(mediaId).first() }
+            val storedFormat =
+                formatEntityCache[mediaId]
+                    ?: runBlocking(Dispatchers.IO) { database.format(mediaId).first() }?.also {
+                        formatEntityCache[mediaId] = it
+                    }
             applyAudioNormalizationBeforePlayback(
                 processor = normalizationProcessor,
                 playerProvider = playerProvider,
@@ -4228,26 +4363,27 @@ class MusicService :
                 )
 
                 format.contentLength?.let { contentLength ->
-                    database.query {
-                        upsert(
-                            FormatEntity(
-                                id = mediaId,
-                                itag = format.itag,
-                                mimeType = format.mimeType.substringBefore(";"),
-                                codecs =
-                                    format.mimeType
-                                        .substringAfter("codecs=", missingDelimiterValue = "")
-                                        .substringBefore(";")
-                                        .trim()
-                                        .removeSurrounding("\""),
-                                bitrate = format.bitrate,
-                                sampleRate = format.audioSampleRate,
-                                contentLength = contentLength,
-                                loudnessDb = loudnessDb,
-                                perceptualLoudnessDb = perceptualLoudnessDb,
-                                playbackUrl = nonNullPlayback.playbackTracking?.videostatsPlaybackUrl?.baseUrl,
-                            ),
+                    val entity =
+                        FormatEntity(
+                            id = mediaId,
+                            itag = format.itag,
+                            mimeType = format.mimeType.substringBefore(";"),
+                            codecs =
+                                format.mimeType
+                                    .substringAfter("codecs=", missingDelimiterValue = "")
+                                    .substringBefore(";")
+                                    .trim()
+                                    .removeSurrounding("\""),
+                            bitrate = format.bitrate,
+                            sampleRate = format.audioSampleRate,
+                            contentLength = contentLength,
+                            loudnessDb = loudnessDb,
+                            perceptualLoudnessDb = perceptualLoudnessDb,
+                            playbackUrl = nonNullPlayback.playbackTracking?.videostatsPlaybackUrl?.baseUrl,
                         )
+                    formatEntityCache[mediaId] = entity
+                    database.query {
+                        upsert(entity)
                     }
                 } ?: Timber.tag(TAG).w("Skipping format persistence without content length for $mediaId")
                 recoverSongDeduped(mediaId, nonNullPlayback)

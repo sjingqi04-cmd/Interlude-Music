@@ -38,7 +38,7 @@ object OpenRouterService {
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    internal val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun translate(
         text: String,
@@ -53,51 +53,53 @@ object OpenRouterService {
         withContext(Dispatchers.IO) {
             if (text.isBlank()) return@withContext Result.failure(Exception("Input text is empty"))
 
+            val resolvedUrl = baseUrl.ifBlank { OpenRouterDefaultBaseUrl }
+            val anthropic = isAnthropicEndpoint(resolvedUrl)
+
             repeat(maxRetries) { attempt ->
                 try {
-                    val body =
+                    var body =
                         buildTranslationRequest(
                             text = text,
                             targetLanguage = targetLanguage,
                             model = model,
                             mode = mode,
                             customSystemPrompt = customSystemPrompt,
-                            baseUrl = baseUrl.ifBlank { OpenRouterDefaultBaseUrl },
+                            baseUrl = resolvedUrl,
                         )
-                    val request =
-                        Request
-                            .Builder()
-                            .url(baseUrl.ifBlank { OpenRouterDefaultBaseUrl })
-                            .apply {
-                                if (apiKey.isNotBlank()) addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                            }.addHeader("Content-Type", "application/json")
-                            .addHeader("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
-                            .addHeader("X-Title", "Metrolist")
-                            .post(body.toString().toRequestBody(jsonMediaType))
-                            .build()
+                    var retriedWithoutResponseFormat = false
 
-                    client.newCall(request).execute().use { response ->
-                        val responseBody = response.body.string()
-                        if (!response.isSuccessful) {
-                            val error = apiErrorMessage(responseBody, response.code, response.message)
-                            if (response.code >= 500) throw Exception(error)
-                            return@withContext Result.failure(Exception("Translation failed: $error"))
+                    while (true) {
+                        val request = buildTranslationHttpRequest(resolvedUrl, apiKey, body)
+                        var retryPlainJson = false
+
+                        val result =
+                            client.newCall(request).execute().use { response ->
+                                val responseBody = response.body.string()
+                                if (!response.isSuccessful) {
+                                    val error = apiErrorMessage(responseBody, response.code, response.message)
+                                    // 部分 OpenAI 兼容或自定义端点不支持 strict json_schema，遇到 400 时自动降级去掉 response_format 重试一次
+                                    if (
+                                        !anthropic &&
+                                        !retriedWithoutResponseFormat &&
+                                        shouldFallbackFromStructuredFormat(response.code, error, body)
+                                    ) {
+                                        retriedWithoutResponseFormat = true
+                                        body = stripStructuredResponseFormat(body)
+                                        retryPlainJson = true
+                                        return@use null
+                                    }
+                                    if (response.code >= 500) throw Exception(error)
+                                    return@use Result.failure(Exception("Translation failed: $error"))
+                                }
+
+                                val content = extractAssistantContent(responseBody.orEmpty(), resolvedUrl)
+                                return@use parseTranslationContent(content, text.lines().size)
+                            }
+
+                        if (!retryPlainJson && result != null) {
+                            return@withContext result
                         }
-
-                        val content =
-                            translationJson
-                                .parseToJsonElement(responseBody.orEmpty())
-                                .jsonObject["choices"]
-                                ?.jsonArray
-                                ?.getOrNull(0)
-                                ?.jsonObject
-                                ?.get("message")
-                                ?.jsonObject
-                                ?.get("content")
-                                ?.jsonPrimitive
-                                ?.contentOrNull
-                                .orEmpty()
-                        return@withContext parseTranslationContent(content, text.lines().size)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -111,6 +113,119 @@ object OpenRouterService {
         }
 }
 
+internal fun isAnthropicEndpoint(baseUrl: String): Boolean {
+    val normalized = baseUrl.trim().lowercase().trimEnd('/')
+    return "api.anthropic.com" in normalized || normalized.endsWith("/v1/messages")
+}
+
+internal fun buildTranslationHttpRequest(
+    baseUrl: String,
+    apiKey: String,
+    body: JsonObject,
+): Request {
+    val resolvedUrl = baseUrl.ifBlank { OpenRouterDefaultBaseUrl }
+    val trimmedKey = apiKey.trim()
+    return Request
+        .Builder()
+        .url(resolvedUrl)
+        .apply {
+            if (isAnthropicEndpoint(resolvedUrl)) {
+                if (trimmedKey.isNotEmpty()) addHeader("x-api-key", trimmedKey)
+                addHeader("anthropic-version", "2023-06-01")
+            } else {
+                if (trimmedKey.isNotEmpty()) addHeader("Authorization", "Bearer $trimmedKey")
+                if (resolvedUrl.contains("openrouter.ai", ignoreCase = true)) {
+                    addHeader("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
+                    addHeader("X-Title", "Interlude")
+                }
+            }
+        }.addHeader("Content-Type", "application/json")
+        .post(body.toString().toRequestBody(OpenRouterService.jsonMediaType))
+        .build()
+}
+
+internal fun shouldFallbackFromStructuredFormat(
+    statusCode: Int,
+    errorMessage: String,
+    body: JsonObject,
+): Boolean {
+    if (statusCode != 400 && statusCode != 422) return false
+    if (!body.containsKey("response_format")) return false
+    val lower = errorMessage.lowercase()
+    return "response_format" in lower || "json_schema" in lower || "structured" in lower || "schema" in lower
+}
+
+internal fun stripStructuredResponseFormat(body: JsonObject): JsonObject =
+    buildJsonObject {
+        body.forEach { (key, value) ->
+            if (key != "response_format" && key != "provider") {
+                put(key, value)
+            }
+        }
+    }
+
+internal fun extractAssistantContent(
+    responseBody: String,
+    baseUrl: String,
+): String =
+    runCatching {
+        val root = translationJson.parseToJsonElement(responseBody).jsonObject
+        if (isAnthropicEndpoint(baseUrl)) {
+            root["content"]
+                ?.jsonArray
+                ?.mapNotNull { block ->
+                    val obj = block.jsonObject
+                    if (obj["type"]?.jsonPrimitive?.contentOrNull == "text" || obj.containsKey("text")) {
+                        obj["text"]?.jsonPrimitive?.contentOrNull
+                    } else {
+                        null
+                    }
+                }?.joinToString("")
+                .orEmpty()
+        } else {
+            root["choices"]
+                ?.jsonArray
+                ?.getOrNull(0)
+                ?.jsonObject
+                ?.get("message")
+                ?.jsonObject
+                ?.get("content")
+                ?.jsonPrimitive
+                ?.contentOrNull
+                .orEmpty()
+        }
+    }.getOrDefault("")
+
+internal fun extractStreamDelta(
+    data: String,
+    baseUrl: String,
+): String? =
+    runCatching {
+        val root = translationJson.parseToJsonElement(data).jsonObject
+        if (isAnthropicEndpoint(baseUrl)) {
+            if (root["type"]?.jsonPrimitive?.contentOrNull == "content_block_delta") {
+                root["delta"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+            } else {
+                null
+            }
+        } else {
+            root["choices"]
+                ?.jsonArray
+                ?.getOrNull(0)
+                ?.jsonObject
+                ?.get("delta")
+                ?.jsonObject
+                ?.get("content")
+                ?.jsonPrimitive
+                ?.contentOrNull
+        }
+    }.getOrNull()
+
+internal fun extractStreamEventType(data: String): String? =
+    runCatching {
+        translationJson.parseToJsonElement(data).jsonObject["type"]?.jsonPrimitive?.contentOrNull
+    }.getOrNull()
+
 internal fun buildTranslationRequest(
     text: String,
     targetLanguage: String,
@@ -123,7 +238,7 @@ internal fun buildTranslationRequest(
     val lineCount = text.lines().size
     val systemPrompt =
         customSystemPrompt.takeIf(String::isNotBlank)?.replace("{lineCount}", lineCount.toString())
-            ?: """You are a precise lyrics translation assistant. Your output must ALWAYS be a valid JSON object of the form {"lines": ["line1", "line2", "line3"].
+            ?: """You are a precise lyrics translation assistant. Your output must ALWAYS be a valid JSON object of the form {"lines": ["line1", "line2", "line3"]}.
 
 CRITICAL RULES:
 1. Output ONLY the JSON object: {"lines": ["line1", "line2", "line3"]}
@@ -198,7 +313,31 @@ Output MUST be a JSON object {"lines": [...]} with EXACTLY $lineCount strings.""
             }
         }
 
+    val anthropic = isAnthropicEndpoint(baseUrl)
+    val resolvedMaxTokens = (lineCount * 100).coerceAtLeast(512)
+
     return buildJsonObject {
+        if (anthropic) {
+            // Anthropic Messages API 将 system prompt 作为顶层字段传递，且不支持 OpenAI response_format
+            put("system", systemPrompt)
+            put(
+                "messages",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put("content", userPrompt)
+                        },
+                    )
+                },
+            )
+            if (model.isNotBlank()) put("model", model)
+            put("temperature", 0.3)
+            put("max_tokens", resolvedMaxTokens)
+            if (stream) put("stream", true)
+            return@buildJsonObject
+        }
+
         put(
             "messages",
             buildJsonArray {
@@ -218,7 +357,7 @@ Output MUST be a JSON object {"lines": [...]} with EXACTLY $lineCount strings.""
         )
         if (model.isNotBlank()) put("model", model)
         put("temperature", 0.3)
-        put("max_tokens", lineCount * 100)
+        put("max_tokens", resolvedMaxTokens)
         put(
             "response_format",
             buildJsonObject {

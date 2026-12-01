@@ -621,6 +621,7 @@ private fun ProcessingState() {
                 modifier =
                     Modifier
                         .size(160.dp)
+                        .graphicsLayer { rotationZ = rotation }
                         .clip(CircleShape)
                         .border(
                             width = 4.dp,

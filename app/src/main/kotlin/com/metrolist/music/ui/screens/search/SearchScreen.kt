@@ -73,7 +73,6 @@ import com.metrolist.music.constants.SearchSource
 import com.metrolist.music.constants.SearchSourceKey
 import com.metrolist.music.db.entities.SearchHistory
 import com.metrolist.music.playback.queues.YouTubeQueue
-import com.metrolist.music.ui.component.HideOnScrollFAB
 import com.metrolist.music.utils.SearchRoutes
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
@@ -249,7 +248,7 @@ fun SearchScreen(
                                 ),
                         )
 
-                        Row {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             if (query.text.isNotEmpty()) {
                                 IconButton(onClick = { query = TextFieldValue("") }) {
                                     Icon(
@@ -258,6 +257,16 @@ fun SearchScreen(
                                         tint = MaterialTheme.colorScheme.onSurface,
                                     )
                                 }
+                            }
+                            // 识别音乐按钮直接放在“联网搜索 / 媒体库”切换按钮左侧，替代主页丑陋悬浮钮
+                            IconButton(
+                                onClick = { navController.navigate("recognition") },
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.mic),
+                                    contentDescription = stringResource(R.string.recognize_music),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                             IconButton(
                                 onClick = {
@@ -324,15 +333,10 @@ fun SearchScreen(
                         onSearch = onSearchFromSuggestion,
                         onDismiss = { /* Don't dismiss when searching from suggestions */ },
                         pureBlack = pureBlack,
+                        lazyListState = lazyListState,
                     )
                 }
             }
-
-            HideOnScrollFAB(
-                lazyListState = lazyListState,
-                icon = R.drawable.mic,
-                onClick = { navController.navigate("recognition") },
-            )
         }
     }
 

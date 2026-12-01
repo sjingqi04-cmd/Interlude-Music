@@ -10,6 +10,7 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.withContext
 
@@ -19,7 +20,7 @@ class YouTubeQueue(
 ) : Queue {
     private var continuation: String? = null
     private var retryCount = 0
-    private val maxRetries = 3
+    private val maxRetries = 2
 
     override val isRadio: Boolean =
         endpoint.playlistId?.startsWith("RD") == true ||
@@ -42,15 +43,17 @@ class YouTubeQueue(
                 endpoint.playlistId?.startsWith("RDAMVM") == true ||
                 (endpoint.videoId != null && endpoint.playlistId == null)
 
-            for (attempt in 0..maxRetries) {
+            var attempt = 0
+            var radioFallbackUsed = false
+            while (attempt <= maxRetries) {
                 try {
                     val nextResult = YouTube.next(endpoint, continuation).getOrThrow()
-                    
+
                     var items = nextResult.items
                     val relEndpoint = nextResult.relatedEndpoint
-                    
+
                     if (isRadioRequest && continuation == null && items.size <= 1) {
-                        if (endpoint.playlistId?.startsWith("RDAMVM") == true) {
+                        if (endpoint.playlistId?.startsWith("RDAMVM") == true && !radioFallbackUsed) {
                             throw EmptyRadioQueueException()
                         } else if (relEndpoint != null) {
                             val relatedPage = YouTube.related(relEndpoint).getOrNull()
@@ -69,16 +72,22 @@ class YouTubeQueue(
                         items = items.map { it.toMediaItem() },
                         mediaItemIndex = nextResult.currentIndex ?: 0,
                     )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastException = e
                     if (
                         e is EmptyRadioQueueException &&
                         endpoint.playlistId?.startsWith("RDAMVM") == true &&
-                        endpoint.videoId != null
+                        endpoint.videoId != null &&
+                        !radioFallbackUsed
                     ) {
+                        radioFallbackUsed = true
                         endpoint = WatchEndpoint(videoId = endpoint.videoId)
-                        // It will loop again and try with just videoId
+                        // 回退到纯 videoId 请求不消耗网络故障重试次数
+                        continue
                     }
+                    attempt++
                 }
             }
             throw lastException ?: Exception("Failed to get initial status")
@@ -98,6 +107,8 @@ class YouTubeQueue(
                     continuation = nextResult.continuation
                     retryCount = 0
                     return@withContext nextResult.items.map { it.toMediaItem() }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastException = e
                     retryCount++

@@ -123,15 +123,17 @@ fun SmoothSkipSettings(
                 onSmoothSkipTempoStyleChange(it)
                 showTempoStyleDialog = false
             },
-            title = "Tempo change style",
+            title = stringResource(R.string.smooth_skip_tempo_style_title),
             current = smoothSkipTempoStyle,
             values = SmoothSkipTempoStyle.values().toList(),
             valueText = {
-                when (it) {
-                    SmoothSkipTempoStyle.PLAYING_SONG -> "Playing song changes"
-                    SmoothSkipTempoStyle.NEXT_SONG -> "Next song changes"
-                    SmoothSkipTempoStyle.BOTH -> "Both change equally"
-                }
+                stringResource(
+                    when (it) {
+                        SmoothSkipTempoStyle.PLAYING_SONG -> R.string.smooth_skip_tempo_playing
+                        SmoothSkipTempoStyle.NEXT_SONG -> R.string.smooth_skip_tempo_next
+                        SmoothSkipTempoStyle.BOTH -> R.string.smooth_skip_tempo_both
+                    }
+                )
             }
         )
     }
@@ -158,7 +160,7 @@ fun SmoothSkipSettings(
             items = buildList {
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.timer),
-                    title = { Text("Smooth skip duration") },
+                    title = { Text(stringResource(R.string.smooth_skip_duration_title)) },
                     description = {
                         Column {
                             Text(pluralStringResource(R.plurals.seconds, smoothSkipDuration.toInt(), smoothSkipDuration.toInt()))
@@ -166,24 +168,26 @@ fun SmoothSkipSettings(
                                 value = smoothSkipDuration,
                                 onValueChange = onSmoothSkipDurationChange,
                                 valueRange = 1f..15f,
-                                steps = 14
+                                steps = 13
                             )
                         }
                     }
                 ))
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.sync),
-                    title = { Text("Tempo change style") },
+                    title = { Text(stringResource(R.string.smooth_skip_tempo_style_title)) },
                     description = {
                         Text(
                             if (smoothSkipBeatAlign) {
-                                "Next song changes (set by Beat align)"
+                                stringResource(R.string.smooth_skip_tempo_beat_align_override)
                             } else {
-                                when (smoothSkipTempoStyle) {
-                                    SmoothSkipTempoStyle.PLAYING_SONG -> "Playing song changes"
-                                    SmoothSkipTempoStyle.NEXT_SONG -> "Next song changes"
-                                    SmoothSkipTempoStyle.BOTH -> "Both change equally"
-                                }
+                                stringResource(
+                                    when (smoothSkipTempoStyle) {
+                                        SmoothSkipTempoStyle.PLAYING_SONG -> R.string.smooth_skip_tempo_playing
+                                        SmoothSkipTempoStyle.NEXT_SONG -> R.string.smooth_skip_tempo_next
+                                        SmoothSkipTempoStyle.BOTH -> R.string.smooth_skip_tempo_both
+                                    }
+                                )
                             }
                         )
                     },
@@ -192,10 +196,10 @@ fun SmoothSkipSettings(
                 ))
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.speed),
-                    title = { Text("Max tempo change") },
+                    title = { Text(stringResource(R.string.smooth_skip_max_tempo_title)) },
                     description = {
                         Column {
-                            Text("Songs can speed up or slow down by up to ${smoothSkipMaxTempoChange.roundToInt()}% to match each other's tempo")
+                            Text(stringResource(R.string.smooth_skip_max_tempo_desc, smoothSkipMaxTempoChange.roundToInt()))
                             Slider(
                                 value = smoothSkipMaxTempoChange,
                                 onValueChange = onSmoothSkipMaxTempoChangeChange,
@@ -206,8 +210,8 @@ fun SmoothSkipSettings(
                 ))
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.sync),
-                    title = { Text("Beat align (beta)") },
-                    description = { Text("Also line up the beats of both songs when you smooth skip. Uses the \"Next song changes\" tempo style") },
+                    title = { Text(stringResource(R.string.smooth_skip_beat_align_title)) },
+                    description = { Text(stringResource(R.string.smooth_skip_beat_align_desc)) },
                     trailingContent = {
                         Switch(
                             checked = smoothSkipBeatAlign,
@@ -227,8 +231,8 @@ fun SmoothSkipSettings(
                 ))
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.equalizer),
-                    title = { Text("Bass swap") },
-                    description = { Text("Trade the two songs' basslines in the middle of a smooth skip instead of playing both at once") },
+                    title = { Text(stringResource(R.string.smooth_skip_bass_swap_title)) },
+                    description = { Text(stringResource(R.string.smooth_skip_bass_swap_desc)) },
                     trailingContent = {
                         Switch(
                             checked = smoothSkipBassSwap,

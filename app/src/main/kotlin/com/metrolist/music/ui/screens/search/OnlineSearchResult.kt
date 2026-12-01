@@ -9,8 +9,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
@@ -29,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +52,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -84,13 +89,11 @@ import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.music.LocalDatabase
+import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.constants.AutoRadioQueueKey
 import com.metrolist.music.constants.HideVideoSongsKey
-import com.metrolist.music.constants.MiniPlayerBottomSpacing
-import com.metrolist.music.constants.MiniPlayerHeight
-import com.metrolist.music.constants.NavigationBarHeight
 import com.metrolist.music.constants.PauseSearchHistoryKey
 import com.metrolist.music.db.entities.SearchHistory
 import com.metrolist.music.extensions.toMediaItem
@@ -99,7 +102,6 @@ import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.ChipsRow
 import com.metrolist.music.ui.component.EmptyPlaceholder
-import com.metrolist.music.ui.component.HideOnScrollFAB
 import com.metrolist.music.ui.component.LocalMenuState
 import com.metrolist.music.ui.component.NavigationTitle
 import com.metrolist.music.ui.component.YouTubeListItem
@@ -392,15 +394,26 @@ fun OnlineSearchResult(
                 }
             },
             trailingIcon = {
-                if (query.text.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (query.text.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                query = TextFieldValue("")
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.close),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     IconButton(
-                        onClick = {
-                            query = TextFieldValue("")
-                        },
+                        onClick = { navController.navigate("recognition") },
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.close),
-                            contentDescription = null,
+                            painter = painterResource(R.drawable.mic),
+                            contentDescription = stringResource(R.string.recognize_music),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -539,7 +552,36 @@ fun OnlineSearchResult(
                         }
                     }
 
-                    if (searchFilter == null && searchSummary == null || searchFilter != null && itemsPage == null) {
+                    val activeError =
+                        if (searchFilter == null) {
+                            viewModel.summaryError
+                        } else {
+                            viewModel.filterErrors[searchFilter?.value]
+                        }
+                    val isWaitingInitialResult =
+                        (searchFilter == null && searchSummary == null) ||
+                            (searchFilter != null && itemsPage == null)
+
+                    if (isWaitingInitialResult && activeError != null) {
+                        item(key = "search_error") {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 32.dp, bottom = 24.dp),
+                            ) {
+                                EmptyPlaceholder(
+                                    icon = R.drawable.search,
+                                    text = stringResource(R.string.search_failed),
+                                )
+                                Button(onClick = viewModel::retry) {
+                                    Text(text = stringResource(R.string.retry_search))
+                                }
+                            }
+                        }
+                    } else if (isWaitingInitialResult) {
                         item {
                             ShimmerHost {
                                 repeat(8) {
@@ -550,7 +592,7 @@ fun OnlineSearchResult(
                     }
 
                     item(key = "bottom_spacer") {
-                        Spacer(modifier = Modifier.height(MiniPlayerHeight + MiniPlayerBottomSpacing + NavigationBarHeight))
+                        Spacer(modifier = Modifier.windowInsetsBottomHeight(LocalPlayerAwareWindowInsets.current))
                     }
                 }
             }
@@ -566,11 +608,6 @@ fun OnlineSearchResult(
                     pureBlack = pureBlack,
                 )
             }
-            HideOnScrollFAB(
-                lazyListState = lazyListState,
-                icon = R.drawable.mic,
-                onClick = { navController.navigate("recognition") },
-            )
         }
     }
 }

@@ -162,9 +162,11 @@ object SearchSuggestionPage {
                             ?.musicResponsiveListItemFlexColumnRenderer
                             ?.text
                             ?.runs
-                            ?.firstOrNull()
-                            ?.text ?: return null,
-                    artists = artists.ifEmpty { return null },
+                            ?.joinToString(separator = "") { it.text }
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: return null,
+                    artists = artists,
                     album =
                         renderer.flexColumns
                             .getOrNull(
@@ -174,14 +176,15 @@ object SearchSuggestionPage {
                             ?.runs
                             ?.firstOrNull()
                             ?.let {
+                                val albumId = it.navigationEndpoint?.browseEndpoint?.browseId ?: return@let null
                                 Album(
                                     name = it.text,
-                                    id = it.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
+                                    id = albumId,
                                 )
                             },
                     duration = PageHelper.extractDuration(metadataRuns),
                     musicVideoType = renderer.musicVideoType,
-                    thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: return null,
+                    thumbnail = renderer.thumbnail?.getThumbnailUrl().orEmpty(),
                     explicit =
                         renderer.badges?.find {
                             it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"

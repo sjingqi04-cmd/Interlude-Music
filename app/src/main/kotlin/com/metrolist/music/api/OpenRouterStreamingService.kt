@@ -11,15 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import timber.log.Timber
 import java.util.concurrent.TimeUnit
 
@@ -31,8 +23,6 @@ object OpenRouterStreamingService {
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val json = Json { ignoreUnknownKeys = true }
 
     fun streamTranslation(
         text: String,
@@ -50,68 +40,70 @@ object OpenRouterStreamingService {
             }
 
             try {
-                val body =
+                val resolvedUrl = baseUrl.ifBlank { OpenRouterDefaultBaseUrl }
+                val anthropic = isAnthropicEndpoint(resolvedUrl)
+                var body =
                     buildTranslationRequest(
                         text = text,
                         targetLanguage = targetLanguage,
                         model = model,
                         mode = mode,
                         customSystemPrompt = customSystemPrompt,
-                        baseUrl = baseUrl.ifBlank { OpenRouterDefaultBaseUrl },
+                        baseUrl = resolvedUrl,
                         stream = true,
                     )
-                val request =
-                    Request
-                        .Builder()
-                        .url(baseUrl.ifBlank { OpenRouterDefaultBaseUrl })
-                        .apply {
-                            if (apiKey.isNotBlank()) addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                        }.addHeader("Content-Type", "application/json")
-                        .addHeader("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
-                        .addHeader("X-Title", "Metrolist")
-                        .post(body.toString().toRequestBody(jsonMediaType))
-                        .build()
+                var retriedWithoutResponseFormat = false
 
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        emit(
-                            StreamChunk.Error(
-                                "Translation failed: ${apiErrorMessage(response.body.string(), response.code, response.message)}",
-                            ),
-                        )
-                        return@flow
-                    }
+                while (true) {
+                    val request = buildTranslationHttpRequest(resolvedUrl, apiKey, body)
+                    var shouldRetryPlainJson = false
 
-                    val content = StringBuilder()
-                    response.body.byteStream().bufferedReader().use { reader ->
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            if (!line.startsWith("data: ")) continue
-                            val data = line.removePrefix("data: ")
-                            if (data == "[DONE]") break
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            val responseText = response.body.string()
+                            val error = apiErrorMessage(responseText, response.code, response.message)
+                            if (
+                                !anthropic &&
+                                !retriedWithoutResponseFormat &&
+                                shouldFallbackFromStructuredFormat(response.code, error, body)
+                            ) {
+                                retriedWithoutResponseFormat = true
+                                body = stripStructuredResponseFormat(body)
+                                shouldRetryPlainJson = true
+                                return@use
+                            }
+                            emit(StreamChunk.Error("Translation failed: $error"))
+                            return@flow
+                        }
 
-                            runCatching {
-                                json
-                                    .parseToJsonElement(data)
-                                    .jsonObject["choices"]
-                                    ?.jsonArray
-                                    ?.getOrNull(0)
-                                    ?.jsonObject
-                                    ?.get("delta")
-                                    ?.jsonObject
-                                    ?.get("content")
-                                    ?.jsonPrimitive
-                                    ?.contentOrNull
-                            }.getOrNull()?.let { chunk ->
-                                content.append(chunk)
-                                emit(StreamChunk.Content(chunk))
+                        val content = StringBuilder()
+                        response.body.byteStream().bufferedReader().use { reader ->
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (!line.startsWith("data:")) continue
+                                val data = line.removePrefix("data:").trim()
+                                if (data == "[DONE]") break
+
+                                val eventType = extractStreamEventType(data)
+                                if (eventType == "message_stop") break
+                                if (eventType == "error") {
+                                    emit(StreamChunk.Error(apiErrorMessage(data, 500, "Stream error")))
+                                    return@flow
+                                }
+
+                                extractStreamDelta(data, resolvedUrl)?.let { chunk ->
+                                    content.append(chunk)
+                                    emit(StreamChunk.Content(chunk))
+                                }
                             }
                         }
+
+                        parseTranslationContent(content.toString(), text.lines().size)
+                            .onSuccess { emit(StreamChunk.Complete(it)) }
+                            .onFailure { emit(StreamChunk.Error(it.message ?: "Parsing failed")) }
                     }
 
-                    parseTranslationContent(content.toString(), text.lines().size)
-                        .onSuccess { emit(StreamChunk.Complete(it)) }
-                        .onFailure { emit(StreamChunk.Error(it.message ?: "Parsing failed")) }
+                    if (!shouldRetryPlainJson) break
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

@@ -70,10 +70,10 @@ fun RomanizationSettings(
     val initialList = remember(pref) {
         if (pref.isEmpty()) defaultList
         else {
-            val savedMap = pref.split(",").associate { entry ->
-                val (lang, checked) = entry.split(":")
-                lang to checked.toBoolean()
-            }
+            val savedMap = pref.split(",").mapNotNull { entry ->
+                val parts = entry.split(":", limit = 2)
+                if (parts.size == 2) parts[0] to parts[1].toBoolean() else null
+            }.toMap()
 
             defaultList.map { (lang, defaultChecked) ->
                 Pair(lang, savedMap[lang] ?: defaultChecked)
@@ -155,7 +155,7 @@ fun RomanizationSettings(
         Spacer(modifier = Modifier.height(8.dp))
 
         checkboxesList += Material3SettingsItem(
-            title = { Text("Play all") },
+            title = { Text(stringResource(R.string.romanization_select_all)) },
             trailingContent = {
                 TriStateCheckbox(
                     state = parentState,

@@ -43,6 +43,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -102,12 +103,17 @@ class App :
             initializeSettings()
 
             // Warm player config, cipher, and optional PO-token state off the first-play path.
+            launch(Dispatchers.Default) {
+                runCatching { com.metrolist.music.lyrics.LyricsUtils.warmUp() }
+            }
+
             launch(Dispatchers.IO) {
-                delay(2500)
+                // 预热共享 HTTP 连接池内核
+                com.metrolist.music.utils.SharedHttpClient.streamClient()
                 var waitedMs = 0
-                while (YouTube.visitorData == null && waitedMs < 12_000) {
-                    delay(500)
-                    waitedMs += 500
+                while (YouTube.visitorData == null && waitedMs < 3_000) {
+                    delay(100)
+                    waitedMs += 100
                 }
                 runCatching { InnerTubeXPlayer.prewarm() }
             }
@@ -150,34 +156,13 @@ class App :
             secret = BuildConfig.LASTFM_SECRET.takeIf { it.isNotEmpty() } ?: "",
         )
 
-        if (settings[ProxyEnabledKey] == true) {
-            val username = settings[ProxyUsernameKey].orEmpty()
-            val password = settings[ProxyPasswordKey].orEmpty()
-            val type = settings[ProxyTypeKey].toEnum(defaultValue = Proxy.Type.HTTP)
-
-            if (username.isNotEmpty() || password.isNotEmpty()) {
-                if (type == Proxy.Type.HTTP) {
-                    YouTube.proxyAuth = Credentials.basic(username, password)
-                } else {
-                    Authenticator.setDefault(
-                        object : Authenticator() {
-                            override fun getPasswordAuthentication(): PasswordAuthentication =
-                                PasswordAuthentication(username, password.toCharArray())
-                        },
-                    )
-                }
-            }
-            try {
-                settings[ProxyUrlKey]?.let {
-                    YouTube.proxy = Proxy(type, it.toInetSocketAddress())
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(this@App, getString(R.string.failed_to_parse_proxy), Toast.LENGTH_SHORT).show()
-                }
-                reportException(e)
-            }
-        }
+        applyProxySettings(
+            enabled = settings[ProxyEnabledKey] == true,
+            url = settings[ProxyUrlKey].orEmpty(),
+            username = settings[ProxyUsernameKey].orEmpty(),
+            password = settings[ProxyPasswordKey].orEmpty(),
+            type = settings[ProxyTypeKey].toEnum(defaultValue = Proxy.Type.HTTP),
+        )
 
         YouTube.useLoginForBrowse = settings[UseLoginForBrowse] ?: true
 
@@ -193,7 +178,86 @@ class App :
         nm.createNotificationChannel(channel)
     }
 
+    private data class ProxySettingsSnapshot(
+        val enabled: Boolean,
+        val url: String,
+        val username: String,
+        val password: String,
+        val type: Proxy.Type,
+    )
+
+    private suspend fun applyProxySettings(
+        enabled: Boolean,
+        url: String,
+        username: String,
+        password: String,
+        type: Proxy.Type,
+    ) {
+        if (!enabled) {
+            YouTube.proxy = null
+            YouTube.proxyAuth = null
+            Authenticator.setDefault(null)
+            return
+        }
+
+        if (username.isNotEmpty() || password.isNotEmpty()) {
+            if (type == Proxy.Type.HTTP) {
+                YouTube.proxyAuth = Credentials.basic(username, password)
+                Authenticator.setDefault(null)
+            } else {
+                YouTube.proxyAuth = null
+                Authenticator.setDefault(
+                    object : Authenticator() {
+                        override fun getPasswordAuthentication(): PasswordAuthentication =
+                            PasswordAuthentication(username, password.toCharArray())
+                    },
+                )
+            }
+        } else {
+            YouTube.proxyAuth = null
+            Authenticator.setDefault(null)
+        }
+
+        val trimmedUrl = url.trim()
+        if (trimmedUrl.isEmpty() || trimmedUrl == "host:port") {
+            YouTube.proxy = null
+            return
+        }
+
+        try {
+            YouTube.proxy = Proxy(type, trimmedUrl.toInetSocketAddress())
+        } catch (e: Exception) {
+            YouTube.proxy = null
+            withContext(Dispatchers.Main) {
+                Toast.makeText(this@App, getString(R.string.failed_to_parse_proxy), Toast.LENGTH_SHORT).show()
+            }
+            reportException(e)
+        }
+    }
+
     private fun observeSettingsChanges() {
+        applicationScope.launch(Dispatchers.IO) {
+            dataStore.data
+                .map { settings ->
+                    ProxySettingsSnapshot(
+                        enabled = settings[ProxyEnabledKey] == true,
+                        url = settings[ProxyUrlKey].orEmpty(),
+                        username = settings[ProxyUsernameKey].orEmpty(),
+                        password = settings[ProxyPasswordKey].orEmpty(),
+                        type = settings[ProxyTypeKey].toEnum(defaultValue = Proxy.Type.HTTP),
+                    )
+                }.distinctUntilChanged()
+                .drop(1)
+                .collect { proxyConfig ->
+                    applyProxySettings(
+                        enabled = proxyConfig.enabled,
+                        url = proxyConfig.url,
+                        username = proxyConfig.username,
+                        password = proxyConfig.password,
+                        type = proxyConfig.type,
+                    )
+                }
+        }
         applicationScope.launch(Dispatchers.IO) {
             dataStore.data
                 .map { it[VisitorDataKey] }
@@ -304,6 +368,14 @@ class App :
             .apply {
                 crossfade(true)
                 allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                components {
+                    // 图片下载与流媒体播放共用同一共享 OkHttp 连接池与代理配置，减少 TLS 握手与代理失效问题
+                    add(
+                        coil3.network.okhttp.OkHttpNetworkFetcherFactory(
+                            callFactory = { com.metrolist.music.utils.SharedHttpClient.streamClient() },
+                        ),
+                    )
+                }
                 // Memory cache for fast image loading (prevents network requests on recomposition)
                 memoryCache {
                     MemoryCache

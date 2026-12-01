@@ -195,12 +195,6 @@ object LyricsTranslationHelper {
             scope.launch(Dispatchers.IO) {
                 try {
                     // Validate inputs
-                    val effectiveApiKey = if (provider == "DeepL") deeplApiKey else apiKey
-                    if (provider != "Free" && effectiveApiKey.isBlank()) {
-                        _status.value = TranslationStatus.Error(context.getString(com.metrolist.music.R.string.ai_error_api_key_required))
-                        return@launch
-                    }
-
                     if (lyrics.isEmpty()) {
                         _status.value = TranslationStatus.Error(context.getString(com.metrolist.music.R.string.ai_error_no_lyrics))
                         return@launch
@@ -214,6 +208,20 @@ object LyricsTranslationHelper {
 
                     if (nonEmptyEntries.isEmpty()) {
                         _status.value = TranslationStatus.Error(context.getString(com.metrolist.music.R.string.ai_error_lyrics_empty))
+                        return@launch
+                    }
+
+                    val nonEmptyTexts = nonEmptyEntries.map { it.second.text }
+                    val useLocalPronunciationFirst =
+                        mode == "Transcribed" &&
+                            LocalPronunciationEngine.canHandleLocally(
+                                lines = nonEmptyTexts,
+                                allowPureLatinPassThrough = provider == "Free",
+                            )
+
+                    val effectiveApiKey = if (provider == "DeepL") deeplApiKey else apiKey
+                    if (!useLocalPronunciationFirst && provider != "Free" && effectiveApiKey.isBlank()) {
+                        _status.value = TranslationStatus.Error(context.getString(com.metrolist.music.R.string.ai_error_api_key_required))
                         return@launch
                     }
 
@@ -278,7 +286,10 @@ object LyricsTranslationHelper {
                             ?: targetLanguage
 
                     val result =
-                        if (provider == "Free") {
+                        if (useLocalPronunciationFirst) {
+                            Timber.d("Using local pronunciation engine for Transcribed mode")
+                            Result.success(LocalPronunciationEngine.transcribeLines(nonEmptyTexts, targetLanguage))
+                        } else if (provider == "Free") {
                             Timber.d("Using built-in free translation")
                             FreeTranslationService.translate(
                                 text = fullText,

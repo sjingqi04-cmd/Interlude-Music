@@ -12,7 +12,7 @@ import org.junit.Test
 
 class LyricsRomanizeTest {
     private val all = listOf(
-        "Japanese", "Korean", "Chinese", "Hindi", "Ukrainian",
+        "Japanese", "Korean", "Chinese", "Hindi", "Punjabi", "Ukrainian",
         "Russian", "Serbian", "Bulgarian", "Belarusian", "Kyrgyz", "Macedonian",
     )
 
@@ -66,5 +66,14 @@ class LyricsRomanizeTest {
     fun `a resolved language romanizes the line`() = runBlocking {
         val out = LyricsUtils.romanizeLine("世界", "Chinese")
         assertEquals("shi jie", out?.trim()?.replace(Regex("\\s+"), " "))
+    }
+
+    @Test
+    fun `punjabi gurmukhi text resolves and romanizes cleanly`() = runBlocking {
+        val punjabiText = "ਸਤ ਸ੍ਰੀ ਅਕਾਲ"
+        assertEquals("Punjabi", LyricsUtils.detectLanguage(punjabiText, all))
+        val out = LyricsUtils.romanizeLine(punjabiText, "Punjabi")
+        org.junit.Assert.assertTrue(!out.isNullOrBlank())
+        org.junit.Assert.assertTrue(out!!.none { it in '\u0A00'..'\u0A7F' })
     }
 }

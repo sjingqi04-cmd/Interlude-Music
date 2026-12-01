@@ -128,7 +128,6 @@ import com.metrolist.music.constants.SwipeSensitivityKey
 import com.metrolist.music.constants.SwipeThumbnailKey
 import com.metrolist.music.constants.SwipeToRemoveSongKey
 import com.metrolist.music.constants.SwipeToSongKey
-import com.metrolist.music.constants.UseNewPlayerDesignKey
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.EnumDialog
 import com.metrolist.music.ui.component.IconButton
@@ -177,11 +176,6 @@ fun AppearanceSettings(
     // Check if user has selected a custom color (not the default/dynamic color)
     val isUsingCustomColor = selectedThemeColorInt != DefaultThemeColor.toArgb()
 
-    val (useNewPlayerDesign, onUseNewPlayerDesignChange) =
-        rememberPreference(
-            UseNewPlayerDesignKey,
-            defaultValue = true,
-        )
     val (miniPlayerBackground, onMiniPlayerBackgroundChange) =
         rememberEnumPreference(
             MiniPlayerBackgroundStyleKey,
@@ -494,7 +488,7 @@ fun AppearanceSettings(
                 modifier = Modifier.padding(16.dp),
             ) {
                 Text(
-                    text = "Lyrics fade in duration",
+                    text = stringResource(R.string.appearance_lyrics_fade_in),
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.padding(bottom = 16.dp),
                 )
@@ -545,7 +539,7 @@ fun AppearanceSettings(
                 modifier = Modifier.padding(16.dp),
             ) {
                 Text(
-                    text = "Lyrics fade out duration",
+                    text = stringResource(R.string.appearance_lyrics_fade_out),
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.padding(bottom = 16.dp),
                 )
@@ -722,7 +716,7 @@ fun AppearanceSettings(
                 modifier = Modifier.padding(16.dp),
             ) {
                 Text(
-                    text = "Icon roundedness",
+                    text = stringResource(R.string.appearance_icon_corner_radius),
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.padding(bottom = 16.dp),
                 )
@@ -748,15 +742,17 @@ fun AppearanceSettings(
                 onMenuBackgroundStyleChange(it)
                 showMenuBackgroundStyleDialog = false
             },
-            title = "Menu background",
+            title = stringResource(R.string.appearance_menu_background),
             current = menuBackgroundStyle,
             values = MenuBackgroundStyle.values().toList(),
             valueText = {
-                when (it) {
-                    MenuBackgroundStyle.BLUR -> "Frosted glass"
-                    MenuBackgroundStyle.TRANSPARENT -> "Transparent"
-                    MenuBackgroundStyle.OPAQUE -> "Opaque"
-                }
+                stringResource(
+                    when (it) {
+                        MenuBackgroundStyle.BLUR -> R.string.appearance_menu_background_frosted
+                        MenuBackgroundStyle.TRANSPARENT -> R.string.transparent
+                        MenuBackgroundStyle.OPAQUE -> R.string.appearance_menu_background_opaque
+                    },
+                )
             },
         )
     }
@@ -793,7 +789,7 @@ fun AppearanceSettings(
                 modifier = Modifier.padding(16.dp),
             ) {
                 Text(
-                    text = "Frosted glass blur level",
+                    text = stringResource(R.string.appearance_menu_blur_level),
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.padding(bottom = 16.dp),
                 )
@@ -888,11 +884,14 @@ fun AppearanceSettings(
                 modifier = Modifier.padding(16.dp),
             ) {
                 Text(
-                    text = "Player blur",
+                    text = stringResource(R.string.appearance_player_blur),
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.padding(bottom = 16.dp),
                 )
-                Text(text = "Blur: ${tempLevel.roundToInt()} dp", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = stringResource(R.string.appearance_player_blur_slider, tempLevel.roundToInt()),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
                 Slider(
                     value = tempLevel,
                     onValueChange = { tempLevel = it },
@@ -900,7 +899,7 @@ fun AppearanceSettings(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    text = "Opacity: ${(tempOpacity * 100).roundToInt()}%",
+                    text = stringResource(R.string.appearance_player_opacity_slider, (tempOpacity * 100).roundToInt()),
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(top = 8.dp),
                 )
@@ -946,7 +945,7 @@ fun AppearanceSettings(
                 modifier = Modifier.padding(16.dp),
             ) {
                 Text(
-                    text = "Menu transparency level",
+                    text = stringResource(R.string.appearance_menu_transparency_level),
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.padding(bottom = 16.dp),
                 )
@@ -993,15 +992,17 @@ fun AppearanceSettings(
                 onPlayerStyleChange(it)
                 showPlayerStyleDialog = false
             },
-            title = "Player style",
+            title = stringResource(R.string.appearance_player_style),
             current = playerStyle,
             values = PlayerStyle.values().toList(),
             valueText = {
-                when (it) {
-                    PlayerStyle.DEFAULT -> "Default"
-                    PlayerStyle.FULLART -> "Full Art"
-                    PlayerStyle.SPOTIFY -> "Immersive"
-                }
+                stringResource(
+                    when (it) {
+                        PlayerStyle.DEFAULT -> R.string.appearance_player_style_default
+                        PlayerStyle.FULLART -> R.string.appearance_player_style_full_art
+                        PlayerStyle.SPOTIFY -> R.string.appearance_player_style_immersive
+                    },
+                )
             },
         )
     }
@@ -1013,15 +1014,17 @@ fun AppearanceSettings(
                 onPlayerButtonShapeChange(it)
                 showPlayerButtonShapeDialog = false
             },
-            title = "Player button shape",
+            title = stringResource(R.string.appearance_player_button_shape),
             current = playerButtonShape,
             values = PlayerButtonShape.values().toList(),
             valueText = {
-                when (it) {
-                    PlayerButtonShape.ROUND -> "Round"
-                    PlayerButtonShape.PILL -> "Pill"
-                    PlayerButtonShape.APPLE -> "Soft"
-                }
+                stringResource(
+                    when (it) {
+                        PlayerButtonShape.ROUND -> R.string.appearance_player_button_shape_round
+                        PlayerButtonShape.PILL -> R.string.appearance_player_button_shape_pill
+                        PlayerButtonShape.APPLE -> R.string.appearance_player_button_shape_soft
+                    },
+                )
             },
         )
     }
@@ -1536,18 +1539,20 @@ fun AppearanceSettings(
                     add(
                         Material3SettingsItem(
                             icon = painterResource(R.drawable.gradient),
-                            title = { Text("Menu background") },
+                            title = { Text(stringResource(R.string.appearance_menu_background)) },
                             description = {
                                 Text(
-                                    if (frostedUi) {
-                                        "Frosted glass (follows global blur level)"
-                                    } else {
-                                        when (menuBackgroundStyle) {
-                                            MenuBackgroundStyle.BLUR -> "Frosted glass"
-                                            MenuBackgroundStyle.TRANSPARENT -> "Transparent"
-                                            MenuBackgroundStyle.OPAQUE -> "Opaque"
-                                        }
-                                    },
+                                    stringResource(
+                                        if (frostedUi) {
+                                            R.string.appearance_menu_background_frosted_following
+                                        } else {
+                                            when (menuBackgroundStyle) {
+                                                MenuBackgroundStyle.BLUR -> R.string.appearance_menu_background_frosted
+                                                MenuBackgroundStyle.TRANSPARENT -> R.string.transparent
+                                                MenuBackgroundStyle.OPAQUE -> R.string.appearance_menu_background_opaque
+                                            }
+                                        },
+                                    ),
                                 )
                             },
                             enabled = !frostedUi,
@@ -1558,7 +1563,7 @@ fun AppearanceSettings(
                         add(
                             Material3SettingsItem(
                                 icon = painterResource(R.drawable.gradient),
-                                title = { Text("Frosted glass blur level") },
+                                title = { Text(stringResource(R.string.appearance_menu_blur_level)) },
                                 description = { Text("${menuBlurLevel.roundToInt()} dp") },
                                 onClick = { showMenuBlurLevelDialog = true },
                             ),
@@ -1568,7 +1573,7 @@ fun AppearanceSettings(
                         add(
                             Material3SettingsItem(
                                 icon = painterResource(R.drawable.gradient),
-                                title = { Text("Menu transparency level") },
+                                title = { Text(stringResource(R.string.appearance_menu_transparency_level)) },
                                 description = { Text("${(menuTransparencyLevel * 100).roundToInt()}%") },
                                 onClick = { showMenuTransparencyLevelDialog = true },
                             ),
@@ -1637,9 +1642,15 @@ fun AppearanceSettings(
                     if (playerBackground == PlayerBackgroundStyle.BLUR && !isFullArtStyle && !isImmersiveStyle) {
                         Material3SettingsItem(
                             icon = painterResource(R.drawable.gradient),
-                            title = { Text("Player blur") },
+                            title = { Text(stringResource(R.string.appearance_player_blur)) },
                             description = {
-                                Text("Blur ${playerBlurLevel.roundToInt()} dp · Opacity ${(playerBlurOpacity * 100).roundToInt()}%")
+                                Text(
+                                    stringResource(
+                                        R.string.appearance_player_blur_desc,
+                                        playerBlurLevel.roundToInt(),
+                                        (playerBlurOpacity * 100).roundToInt(),
+                                    ),
+                                )
                             },
                             onClick = { showPlayerBlurDialog = true },
                         )
@@ -1709,14 +1720,16 @@ fun AppearanceSettings(
                     ),
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.palette),
-                        title = { Text("Player button shape") },
+                        title = { Text(stringResource(R.string.appearance_player_button_shape)) },
                         description = {
                             Text(
-                                when (playerButtonShape) {
-                                    PlayerButtonShape.ROUND -> "Round"
-                                    PlayerButtonShape.PILL -> "Pill"
-                                    PlayerButtonShape.APPLE -> "Soft"
-                                },
+                                stringResource(
+                                    when (playerButtonShape) {
+                                        PlayerButtonShape.ROUND -> R.string.appearance_player_button_shape_round
+                                        PlayerButtonShape.PILL -> R.string.appearance_player_button_shape_pill
+                                        PlayerButtonShape.APPLE -> R.string.appearance_player_button_shape_soft
+                                    },
+                                ),
                             )
                         },
                         onClick = { showPlayerButtonShapeDialog = true },
@@ -1725,14 +1738,16 @@ fun AppearanceSettings(
 
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.palette),
-                        title = { Text("Player style") },
+                        title = { Text(stringResource(R.string.appearance_player_style)) },
                         description = {
                             Text(
-                                when (playerStyle) {
-                                    PlayerStyle.DEFAULT -> "Default"
-                                    PlayerStyle.FULLART -> "Full Art"
-                                    PlayerStyle.SPOTIFY -> "Immersive"
-                                },
+                                stringResource(
+                                    when (playerStyle) {
+                                        PlayerStyle.DEFAULT -> R.string.appearance_player_style_default
+                                        PlayerStyle.FULLART -> R.string.appearance_player_style_full_art
+                                        PlayerStyle.SPOTIFY -> R.string.appearance_player_style_immersive
+                                    },
+                                ),
                             )
                         },
                         onClick = { showPlayerStyleDialog = true },
@@ -2003,7 +2018,7 @@ fun AppearanceSettings(
                     add(
                         Material3SettingsItem(
                             icon = painterResource(R.drawable.lyrics),
-                            title = { Text("Lyrics fade in duration") },
+                            title = { Text(stringResource(R.string.appearance_lyrics_fade_in)) },
                             description = { Text("${lyricsFadeInDuration.roundToInt()} ms") },
                             onClick = { showLyricsFadeInDurationDialog = true },
                         ),
@@ -2011,7 +2026,7 @@ fun AppearanceSettings(
                     add(
                         Material3SettingsItem(
                             icon = painterResource(R.drawable.lyrics),
-                            title = { Text("Lyrics fade out duration") },
+                            title = { Text(stringResource(R.string.appearance_lyrics_fade_out)) },
                             description = { Text("${lyricsFadeOutDuration.roundToInt()} ms") },
                             onClick = { showLyricsFadeOutDurationDialog = true },
                         ),
@@ -2138,13 +2153,13 @@ fun AppearanceSettings(
                 listOf(
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.gradient),
-                        title = { Text("Icon roundedness") },
+                        title = { Text(stringResource(R.string.appearance_icon_corner_radius)) },
                         description = { Text("${iconRoundedness.roundToInt()} dp") },
                         onClick = { showIconRoundednessDialog = true },
                     ),
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.gradient),
-                        title = { Text("Speed dial carousel outline") },
+                        title = { Text(stringResource(R.string.appearance_speed_dial_carousel_outline)) },
                         trailingContent = {
                             Switch(
                                 checked = speedDialCarouselOutline,

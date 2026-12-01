@@ -86,4 +86,87 @@ class OpenRouterServiceTest {
                 .startsWith("Romanize"),
         )
     }
+
+    @Test
+    fun `default system prompt encloses valid JSON example`() {
+        val request =
+            buildTranslationRequest(
+                text = "hello",
+                targetLanguage = "Chinese",
+                model = "gpt-4.1-mini",
+                mode = "Literal",
+                customSystemPrompt = "",
+            )
+
+        val systemContent =
+            request
+                .getValue("messages")
+                .jsonArray[0]
+                .jsonObject
+                .getValue("content")
+                .jsonPrimitive
+                .content
+        assertTrue(systemContent.contains("""{"lines": ["line1", "line2", "line3"]}."""))
+    }
+
+    @Test
+    fun `anthropic endpoint uses top-level system field without response_format and x-api-key header`() {
+        val anthropicUrl = "https://api.anthropic.com/v1/messages"
+        val body =
+            buildTranslationRequest(
+                text = "hello",
+                targetLanguage = "Chinese",
+                model = "claude-sonnet-4-20250514",
+                mode = "Literal",
+                customSystemPrompt = "",
+                baseUrl = anthropicUrl,
+                stream = true,
+            )
+
+        assertTrue(body.containsKey("system"))
+        assertTrue("response_format" !in body)
+        assertTrue("provider" !in body)
+        assertEquals(1, body.getValue("messages").jsonArray.size)
+        assertEquals("user", body.getValue("messages").jsonArray[0].jsonObject.getValue("role").jsonPrimitive.content)
+
+        val httpRequest = buildTranslationHttpRequest(anthropicUrl, "sk-ant-test", body)
+        assertEquals("sk-ant-test", httpRequest.header("x-api-key"))
+        assertEquals("2023-06-01", httpRequest.header("anthropic-version"))
+        assertEquals(null, httpRequest.header("Authorization"))
+    }
+
+    @Test
+    fun `extracts both OpenAI and Anthropic non-streaming and streaming payloads`() {
+        val anthropicUrl = "https://api.anthropic.com/v1/messages"
+        val openaiUrl = "https://api.openai.com/v1/chat/completions"
+
+        assertEquals(
+            """{"lines":["你好"]}""",
+            extractAssistantContent(
+                """{"content":[{"type":"text","text":"{\"lines\":[\"你好\"]}"}]}""",
+                anthropicUrl,
+            ),
+        )
+        assertEquals(
+            """{"lines":["你好"]}""",
+            extractAssistantContent(
+                """{"choices":[{"message":{"content":"{\"lines\":[\"你好\"]}"}}]}""",
+                openaiUrl,
+            ),
+        )
+        assertEquals(
+            "你好",
+            extractStreamDelta(
+                """{"type":"content_block_delta","delta":{"type":"text_delta","text":"你好"}}""",
+                anthropicUrl,
+            ),
+        )
+        assertEquals(
+            "你好",
+            extractStreamDelta(
+                """{"choices":[{"delta":{"content":"你好"}}]}""",
+                openaiUrl,
+            ),
+        )
+    }
 }

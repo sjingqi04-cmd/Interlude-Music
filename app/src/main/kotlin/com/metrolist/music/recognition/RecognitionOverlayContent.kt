@@ -17,6 +17,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -25,11 +26,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -52,6 +56,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,64 +89,144 @@ fun RecognitionOverlayContent(host: RecognitionOverlay) {
     OverlayTheme {
         val status by MusicRecognitionService.recognitionStatus.collectAsStateWithLifecycle()
         Box(Modifier.padding(8.dp)) {
-            Surface(
-                modifier = Modifier.width(OverlayWidth),
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                shadowElevation = 8.dp,
-            ) {
-                Column {
-                    OverlayHeader(host)
-                    SourceSelector(
-                        host = host,
-                        enabled = status !is RecognitionStatus.Listening && status !is RecognitionStatus.Processing,
-                    )
-                    AnimatedContent(
-                        targetState = status,
-                        transitionSpec = { (fadeIn() + scaleIn()).togetherWith(fadeOut() + scaleOut()) },
-                        label = "overlayRecognition",
+            if (host.isMinimized) {
+                MinimizedOverlayBubble(status = status, host = host)
+            } else {
+                Surface(
+                    modifier = Modifier.width(OverlayWidth),
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shadowElevation = 8.dp,
+                ) {
+                    Column(
                         modifier =
                             Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
-                    ) { current ->
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            when (current) {
-                                is RecognitionStatus.Ready -> {
-                                    ListenButton(level = 0f, onClick = host::identify)
-                                    Hint(stringResource(R.string.tap_to_recognize))
-                                }
-
-                                is RecognitionStatus.Listening -> {
-                                    val level by MusicRecognitionService.audioLevel.collectAsStateWithLifecycle()
-                                    ListenButton(level = level, onClick = host::cancel)
-                                    Hint(stringResource(R.string.recognition_notification_listening))
-                                }
-
-                                is RecognitionStatus.Processing -> {
-                                    Box(Modifier.size(96.dp), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(40.dp),
-                                            strokeWidth = 3.dp,
+                                .heightIn(max = 460.dp)
+                                .verticalScroll(rememberScrollState()),
+                    ) {
+                        OverlayHeader(host)
+                        SourceSelector(
+                            host = host,
+                            enabled = status !is RecognitionStatus.Listening && status !is RecognitionStatus.Processing,
+                        )
+                        AnimatedContent(
+                            targetState = status,
+                            transitionSpec = { (fadeIn() + scaleIn()).togetherWith(fadeOut() + scaleOut()) },
+                            label = "overlayRecognition",
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                        ) { current ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                when (current) {
+                                    is RecognitionStatus.Ready -> {
+                                        ListenButton(
+                                            level = 0f,
+                                            isListening = false,
+                                            onClick = host::identify,
                                         )
+                                        Hint(stringResource(R.string.tap_to_recognize))
                                     }
-                                    Hint(stringResource(R.string.recognition_notification_processing))
+
+                                    is RecognitionStatus.Listening -> {
+                                        val level by MusicRecognitionService.audioLevel.collectAsStateWithLifecycle()
+                                        ListenButton(
+                                            level = level,
+                                            isListening = true,
+                                            onClick = host::cancel,
+                                        )
+                                        Hint(stringResource(R.string.recognition_notification_listening))
+                                    }
+
+                                    is RecognitionStatus.Processing -> {
+                                        Box(Modifier.size(96.dp), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(40.dp),
+                                                strokeWidth = 3.dp,
+                                            )
+                                        }
+                                        Hint(stringResource(R.string.recognition_notification_processing))
+                                    }
+
+                                    is RecognitionStatus.Success -> RecognizedTrack(current.result, host)
+
+                                    is RecognitionStatus.NoMatch -> RetryMessage(current.message, host)
+
+                                    is RecognitionStatus.Error -> RetryMessage(current.message, host)
                                 }
-
-                                is RecognitionStatus.Success -> RecognizedTrack(current.result, host)
-
-                                is RecognitionStatus.NoMatch -> RetryMessage(current.message, host)
-
-                                is RecognitionStatus.Error -> RetryMessage(current.message, host)
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinimizedOverlayBubble(
+    status: RecognitionStatus,
+    host: RecognitionOverlay,
+) {
+    val isListening = status is RecognitionStatus.Listening
+    val isProcessing = status is RecognitionStatus.Processing
+    val containerColor =
+        when {
+            isListening || isProcessing -> MaterialTheme.colorScheme.primary
+            status is RecognitionStatus.Success -> MaterialTheme.colorScheme.tertiaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        }
+    val contentColor =
+        when {
+            isListening || isProcessing -> MaterialTheme.colorScheme.onPrimary
+            status is RecognitionStatus.Success -> MaterialTheme.colorScheme.onTertiaryContainer
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor,
+        shadowElevation = 8.dp,
+        modifier =
+            Modifier
+                .size(56.dp)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), CircleShape)
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { host.beginDrag() },
+                        onDragEnd = { host.endDrag() },
+                        onDragCancel = { host.endDrag() },
+                    ) { change, amount ->
+                        change.consume()
+                        host.drag(amount.x, amount.y)
+                    }
+                }.clip(CircleShape)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = stringResource(R.string.recognition_overlay_expand),
+                    onClick = host::toggleMinimized,
+                ),
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            if (isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.5.dp,
+                    color = contentColor,
+                )
+            } else {
+                Icon(
+                    painter = painterResource(if (isListening) R.drawable.mic else R.drawable.expand_less),
+                    contentDescription = stringResource(R.string.recognition_overlay_expand),
+                    modifier = Modifier.size(26.dp),
+                )
             }
         }
     }
@@ -196,6 +281,13 @@ private fun OverlayHeader(host: RecognitionOverlay) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        IconButton(onClick = host::toggleMinimized) {
+            Icon(
+                painter = painterResource(R.drawable.expand_more),
+                contentDescription = stringResource(R.string.recognition_overlay_minimize),
+                modifier = Modifier.size(20.dp),
+            )
+        }
         IconButton(onClick = host::close) {
             Icon(
                 painter = painterResource(R.drawable.close),
@@ -236,6 +328,7 @@ private fun SourceSelector(
 @Composable
 private fun ListenButton(
     level: Float,
+    isListening: Boolean,
     onClick: () -> Unit,
 ) {
     val smoothLevel by animateFloatAsState(
@@ -244,6 +337,8 @@ private fun ListenButton(
         label = "overlayAudioLevel",
     )
     val primary = MaterialTheme.colorScheme.primary
+    val actionDescription =
+        stringResource(if (isListening) android.R.string.cancel else R.string.tap_to_recognize)
 
     Box(Modifier.size(96.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
@@ -274,12 +369,16 @@ private fun ListenButton(
                         scaleY = scale
                     }.clip(CircleShape)
                     .background(primary)
-                    .clickable(onClick = onClick),
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = actionDescription,
+                        onClick = onClick,
+                    ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = painterResource(R.drawable.mic),
-                contentDescription = null,
+                painter = painterResource(if (isListening) R.drawable.close else R.drawable.mic),
+                contentDescription = actionDescription,
                 modifier = Modifier.size(28.dp),
                 tint = MaterialTheme.colorScheme.onPrimary,
             )

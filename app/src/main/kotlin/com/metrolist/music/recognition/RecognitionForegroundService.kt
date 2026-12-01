@@ -66,7 +66,11 @@ class RecognitionForegroundService : Service() {
     private var keepNotificationOnStop = false
     private var terminalStateHandled = false
 
-    private val imageLoader by lazy { ImageLoader.Builder(this).build() }
+    private var imageLoaderInitialized = false
+    private val imageLoader by lazy {
+        imageLoaderInitialized = true
+        ImageLoader.Builder(this).build()
+    }
 
     private var overlay: RecognitionOverlay? = null
 
@@ -126,6 +130,10 @@ class RecognitionForegroundService : Service() {
         statusJob?.cancel()
         pulseJob?.cancel()
         serviceScope.cancel()
+        if (imageLoaderInitialized) {
+            runCatching { imageLoader.shutdown() }
+            imageLoaderInitialized = false
+        }
         if (!keepNotificationOnStop) stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -559,8 +567,12 @@ class RecognitionForegroundService : Service() {
                     paint,
                 )
                 if (square != bitmap) square.recycle()
-                File(cacheDir, ALBUM_ART_CACHE_FILE).also { file ->
-                    FileOutputStream(file).use { rounded.compress(Bitmap.CompressFormat.PNG, 90, it) }
+                try {
+                    File(cacheDir, ALBUM_ART_CACHE_FILE).also { file ->
+                        FileOutputStream(file).use { rounded.compress(Bitmap.CompressFormat.PNG, 90, it) }
+                    }
+                } finally {
+                    rounded.recycle()
                 }
             }.onFailure { Timber.e(it, "Failed to cache recognition artwork") }.getOrNull()
         }

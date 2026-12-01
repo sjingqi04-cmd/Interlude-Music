@@ -22,20 +22,35 @@ import com.metrolist.innertubex.extraction.TokenProviderCapabilities
 import com.metrolist.innertubex.extraction.YtConfigParser
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import com.metrolist.innertubex.extraction.strategy.ClientFailureKind
+import com.metrolist.innertubex.extraction.strategy.ClientHealthMonitor
+import com.metrolist.innertubex.extraction.strategy.ClientHealthScope
 import com.metrolist.innertubex.extraction.strategy.PoTokenProviderKind
 import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.utils.potoken.PoTokenGenerator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
+import java.io.File
 import kotlin.time.Clock
 
-/** The sole stream extraction entry point for the Android app. */
+/** 音频流解析唯一入口：通过快速客户端策略、持久化 JS 缓存及 SingleFlight 去重优化首播与切歌耗时。 */
 object InnerTubeXPlayer {
     private const val TAG = "InnerTubeXPlayer"
     private const val STREAM_CLIENT_FAILURE_TTL_MS = 5 * 60 * 1000L
     private const val DEFAULT_STREAM_TTL_SECONDS = 5 * 60
+
+    private data class StreamRequestKey(
+        val videoId: String,
+        val isUploaded: Boolean,
+        val isExplicit: Boolean?,
+        val quality: InnerTubeXAudioQuality,
+        val allowBoundedRange: Boolean,
+    )
 
     @Volatile
     private var applicationContext: Context? = null
@@ -44,14 +59,54 @@ object InnerTubeXPlayer {
     private var currentBundle: ExtractionBundle? = null
 
     private val bundleMutex = Mutex()
+    private val prewarmMutex = Mutex()
     private val streamClientFailures = java.util.concurrent.ConcurrentHashMap<String, FailedStreamClients>()
+    private val adaptiveHealthTracker = AdaptiveClientHealthTracker()
+    private val extractionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val extractionSingleFlight = CoroutineSingleFlight<StreamRequestKey, Result<PlaybackData>>(extractionScope)
+
+    private var preprocessedDiskCache: PreprocessedPlayerDiskCache? = null
+
+    private val clientHealthMonitor =
+        object : ClientHealthMonitor {
+            override fun scoreAdjustment(
+                clientId: String,
+                scope: ClientHealthScope?,
+            ): Int = adaptiveHealthTracker.scoreAdjustment(clientId)
+
+            override fun recordSuccess(
+                clientId: String,
+                scope: ClientHealthScope?,
+            ) {
+                // 延迟测量由 playerResponseForPlayback 外层精确打点记录，此处保留默认行为。
+            }
+
+            override fun recordFailure(
+                clientId: String,
+                kind: ClientFailureKind,
+                scope: ClientHealthScope?,
+            ) {
+                adaptiveHealthTracker.recordFailure(clientId)
+            }
+        }
 
     @Synchronized
     fun initialize(context: Context) {
-        if (applicationContext == null) applicationContext = context.applicationContext
+        if (applicationContext == null) {
+            val appCtx = context.applicationContext
+            applicationContext = appCtx
+            preprocessedDiskCache = PreprocessedPlayerDiskCache(File(appCtx.filesDir, "cipher_cache"))
+        }
     }
 
-    suspend fun prewarm() = bundle().extractor.prewarm()
+    suspend fun prewarm() {
+        prewarmMutex.withLock {
+            runCatching { bundle().extractor.prewarm() }
+        }
+    }
+
+    /** 供外部预热 WebView PoToken 生成器时调用（无网络阻塞点亦可提前就绪）。 */
+    fun hasPrewarmedCipherCache(): Boolean = preprocessedDiskCache?.hasAnyCachedPlayer() == true
 
     suspend fun playerResponseForPlayback(
         videoId: String,
@@ -60,14 +115,43 @@ object InnerTubeXPlayer {
         connectivityManager: ConnectivityManager,
         contentHints: ContentHints = ContentHints(),
         allowBoundedRange: Boolean = true,
+    ): Result<PlaybackData> {
+        val resolvedQuality = audioQuality.toInnerTubeX(connectivityManager)
+        val isUploaded =
+            contentHints.isUploaded == true ||
+                playlistId == "MLPT" ||
+                playlistId?.contains("MLPT") == true
+        val key =
+            StreamRequestKey(
+                videoId = videoId,
+                isUploaded = isUploaded,
+                isExplicit = contentHints.isExplicit,
+                quality = resolvedQuality,
+                allowBoundedRange = allowBoundedRange,
+            )
+        return extractionSingleFlight.run(key) {
+            resolveStreamInternal(
+                videoId = videoId,
+                contentHints = contentHints,
+                isUploaded = isUploaded,
+                resolvedQuality = resolvedQuality,
+                allowBoundedRange = allowBoundedRange,
+            )
+        }
+    }
+
+    private suspend fun resolveStreamInternal(
+        videoId: String,
+        contentHints: ContentHints,
+        isUploaded: Boolean,
+        resolvedQuality: InnerTubeXAudioQuality,
+        allowBoundedRange: Boolean,
     ): Result<PlaybackData> =
         try {
+            val startMs = System.currentTimeMillis()
             val hints =
                 contentHints.copy(
-                    isUploaded =
-                        contentHints.isUploaded == true ||
-                            playlistId == "MLPT" ||
-                            playlistId?.contains("MLPT") == true,
+                    isUploaded = isUploaded,
                 ).withStreamCapabilities(
                     allowHls = false,
                     allowSabr = false,
@@ -80,11 +164,13 @@ object InnerTubeXPlayer {
                         videoId = videoId,
                         hints = hints,
                         excludedClients = excludedClients,
-                        audioQuality = audioQuality.toInnerTubeX(connectivityManager),
+                        audioQuality = resolvedQuality,
                         clientPlaybackNonce = generateClientPlaybackNonce(),
                     ),
                 ) { "InnerTubeX returned no playable stream" }
             check(stream.sabrBootstrap == null) { "SABR is not supported by this playback engine" }
+            val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            adaptiveHealthTracker.recordSuccess(stream.clientName, elapsedMs)
             Result.success(stream.toPlaybackData())
         } catch (error: CancellationException) {
             throw error
@@ -106,6 +192,7 @@ object InnerTubeXPlayer {
         clientName: String,
         nowMs: Long = System.currentTimeMillis(),
     ) {
+        adaptiveHealthTracker.recordFailure(clientName)
         streamClientFailures.compute(videoId) { _, failures ->
             FailedStreamClients(failures?.clientNames.orEmpty() + clientName, nowMs)
         }
@@ -113,6 +200,7 @@ object InnerTubeXPlayer {
 
     fun clearStreamClientFailures() {
         streamClientFailures.clear()
+        adaptiveHealthTracker.clear()
     }
 
     suspend fun refreshAfterStreamRejection(): Boolean = bundle().cipherService.refreshAfterStreamRejection()
@@ -152,6 +240,24 @@ object InnerTubeXPlayer {
 
             val remoteStore = RemotePlayerConfigStore(latestTransport.httpClient, configRepository, logger)
             val cipherService = YouTubeCipherService(latestTransport.httpClient, remoteStore, logger)
+            val diskCache =
+                preprocessedDiskCache
+                    ?: applicationContext?.let { ctx ->
+                        PreprocessedPlayerDiskCache(File(ctx.filesDir, "cipher_cache")).also {
+                            preprocessedDiskCache = it
+                        }
+                    }
+            if (diskCache != null) {
+                cipherService.setPreprocessedPlayerCache(
+                    read = { playerUrl -> diskCache.read(playerUrl) },
+                    write = { playerUrl, preprocessed -> diskCache.write(playerUrl, preprocessed) },
+                )
+            }
+            val fastStrategy =
+                FastClientFallbackStrategy(
+                    healthTracker = adaptiveHealthTracker,
+                    hasPrewarmedCipherCache = { diskCache?.hasAnyCachedPlayer() == true },
+                )
             val extractor =
                 InnerTubeExtractor(
                     configParser =
@@ -163,7 +269,9 @@ object InnerTubeXPlayer {
                         ).withEmbeddedConfigFallback(),
                     cipherService = cipherService,
                     innerTube = latestTransport.innerTube,
+                    fallbackStrategy = fastStrategy,
                     tokenProvider = tokenProvider,
+                    clientHealthMonitor = clientHealthMonitor,
                     logger = logger,
                 )
             ExtractionBundle(latestTransport.generation, cipherService, extractor).also { currentBundle = it }

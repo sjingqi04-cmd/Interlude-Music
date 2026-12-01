@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -94,6 +95,7 @@ import com.metrolist.music.constants.AiSystemPromptKey
 import com.metrolist.music.constants.DeeplApiKey
 import com.metrolist.music.constants.DeeplFormalityKey
 import com.metrolist.music.constants.LyricsClickKey
+import com.metrolist.music.constants.LyricsScrollKey
 import com.metrolist.music.constants.LyricsTextSizeKey
 import com.metrolist.music.constants.LyricsLineSpacingKey
 import com.metrolist.music.constants.LyricsRomanizeAsMainKey
@@ -170,6 +172,7 @@ fun ExperimentalLyrics(
 
     val lyricsTextPosition by rememberEnumPreference(LyricsTextPositionKey, LyricsPosition.CENTER)
     val changeLyrics by rememberPreference(LyricsClickKey, true)
+    val lyricsScrollEnabled by rememberPreference(LyricsScrollKey, true)
     val romanizeLyricsList = rememberPreference(LyricsRomanizeList, "")
     val romanizeAsMain by rememberPreference(LyricsRomanizeAsMainKey, false)
     val romanizeCyrillicByLine by rememberPreference(LyricsRomanizeCyrillicByLineKey, false)
@@ -218,17 +221,17 @@ fun ExperimentalLyrics(
         defaultValue = PlayerBackgroundStyle.DEFAULT
     )
     val playerStyle by rememberEnumPreference(PlayerStyleKey, PlayerStyle.DEFAULT)
-    // The immersive player always sits on dark artwork, whatever the saved background style is.
-    val isImmersivePlayer = playerStyle == PlayerStyle.SPOTIFY &&
-        LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+    // Full Art 与竖屏 Spotify 沉浸模式均绘制在深色封面上，统一使用亮色高对比歌词
+    val isImmersivePlayer = playerStyle == PlayerStyle.FULLART ||
+        (playerStyle == PlayerStyle.SPOTIFY && LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE)
 
     val enabledLanguages = remember(romanizeLyricsList.value) {
         if (romanizeLyricsList.value.isEmpty()) {
             defaultList
         } else {
-            romanizeLyricsList.value.split(",").map { entry ->
-                val (lang, checked) = entry.split(":")
-                Pair(lang, checked.toBoolean())
+            romanizeLyricsList.value.split(",").mapNotNull { entry ->
+                val parts = entry.split(":", limit = 2)
+                if (parts.size == 2) Pair(parts[0], parts[1].toBoolean()) else null
             }
         }.filter { it.second }.map { it.first }
     }
@@ -380,7 +383,10 @@ fun ExperimentalLyrics(
     val selectedIndices = remember { mutableStateListOf<Int>() }
     var showMaxSelectionToast by remember { mutableStateOf(false) }
     val isLyricsProviderShown = lyricsEntity != null && lyricsEntity.provider != "Unknown" && lyricsEntity.provider != "Manual" && !isSelectionModeActive
-    var isAutoScrollEnabled by rememberSaveable { mutableStateOf(true) }
+    var isAutoScrollEnabled by rememberSaveable { mutableStateOf(lyricsScrollEnabled) }
+    LaunchedEffect(lyricsScrollEnabled) {
+        isAutoScrollEnabled = lyricsScrollEnabled
+    }
 
     BackHandler(enabled = isSelectionModeActive) {
         isSelectionModeActive = false
@@ -398,9 +404,11 @@ fun ExperimentalLyrics(
     var lastMainMaxSeen by remember(lyrics, lines) { mutableIntStateOf(-1) }
     var smoothPositionForSync by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(lyrics, lines) {
-        if (lyrics.isNullOrEmpty() || lines.isEmpty()) {
-            activeLineIndices = emptySet()
+    LaunchedEffect(lyrics, lines, showLyrics) {
+        if (!showLyrics || lyrics.isNullOrEmpty() || lines.isEmpty()) {
+            if (lyrics.isNullOrEmpty() || lines.isEmpty()) {
+                activeLineIndices = emptySet()
+            }
             return@LaunchedEffect
         }
         
@@ -524,7 +532,7 @@ fun ExperimentalLyrics(
 
     var userManualOffset by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(lyrics, lines) {
-        isAutoScrollEnabled = true
+        isAutoScrollEnabled = lyricsScrollEnabled
         userManualOffset = 0f
         scrollTargetIndex = -1
         deferredCurrentLineIndex = 0
@@ -701,9 +709,30 @@ fun ExperimentalLyrics(
             },
         )
 
+        // 用户手动滑动后停手一段时间自动平滑回正对齐当前歌词，取代额外"对齐歌词"浮动按钮
+        LaunchedEffect(
+            showLyrics,
+            isAutoScrollEnabled,
+            lastPreviewTime,
+            isSelectionModeActive,
+            isSynced,
+            lyricsScrollEnabled,
+        ) {
+            if (showLyrics && !isAutoScrollEnabled && isSynced && !isSelectionModeActive && lyricsScrollEnabled) {
+                flingJob?.join()
+                delay(2_500L)
+                latestResyncLyrics()
+            }
+        }
+
         LyricsTranslationHeader(
             status = translationStatus,
-            modifier = Modifier.zIndex(1f).padding(top = 56.dp)
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(1f)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
         )
 
         if (lyrics == LYRICS_NOT_FOUND) {
@@ -736,7 +765,8 @@ fun ExperimentalLyrics(
                             }
                         }
                     })
-                    .pointerInput(Unit) {
+                    .pointerInput(showLyrics) {
+                        if (!showLyrics) return@pointerInput
                         awaitPointerEventScope {
                             while (true) {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -748,6 +778,7 @@ fun ExperimentalLyrics(
                                 velocityTracker.addPosition(down.uptimeMillis, down.position)
                                 verticalDrag(down.id) { change ->
                                     userManualOffset = (userManualOffset + change.positionChange().y).coerceIn(scrollClampMin, scrollClampMax)
+                                    lastPreviewTime = System.currentTimeMillis()
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
                                     change.consume()
                                 }
@@ -875,9 +906,8 @@ fun ExperimentalLyrics(
 
         LyricsActionOverlay(
             modifier = Modifier.align(Alignment.BottomCenter),
-            isAutoScrollEnabled = isAutoScrollEnabled, isSynced = isSynced,
-            isSelectionModeActive = isSelectionModeActive, anySelected = selectedIndices.isNotEmpty(),
-            onSyncClick = latestResyncLyrics,
+            isSelectionModeActive = isSelectionModeActive,
+            anySelected = selectedIndices.isNotEmpty(),
             onCancelSelection = { isSelectionModeActive = false; selectedIndices.clear() },
             onShareSelection = {
                 val text = selectedIndices.sorted().mapNotNull { lines.getOrNull(it)?.text }.joinToString("\n")
@@ -891,7 +921,7 @@ fun ExperimentalLyrics(
     }
 
     if (showProgressDialog) {
-        BasicAlertDialog(onDismissRequest = {}) {
+        BasicAlertDialog(onDismissRequest = { showProgressDialog = false }) {
             Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Box(Modifier.padding(32.dp)) { Text(stringResource(R.string.generating_image) + "\n" + stringResource(R.string.please_wait)) }
             }

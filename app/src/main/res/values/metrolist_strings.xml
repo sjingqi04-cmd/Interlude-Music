@@ -1167,4 +1167,65 @@
     <string name="recognition_overlay">Floating recognizer</string>
     <string name="recognition_overlay_move">Drag to move</string>
     <string name="recognition_overlay_permission">Allow \"Display over other apps\" for Interlude Music, then tap again.</string>
+    <string name="recognition_overlay_minimize">Minimize</string>
+    <string name="recognition_overlay_expand">Expand</string>
+
+    <!-- Search & home recommendations -->
+    <string name="recommended_favorites">Recommended for you</string>
+    <string name="recommended_favorites_subtitle">Tailored from your liked tracks and listening habits</string>
+    <string name="local_library_matches">From your library</string>
+    <string name="search_failed">Couldn\'t load search results</string>
+    <string name="retry_search">Retry</string>
+    <string name="about_section">About</string>
+
+    <!-- Redesigned sleep timer -->
+    <string name="sleep_timer_presets">Quick presets</string>
+    <string name="sleep_timer_custom_duration">Custom duration</string>
+    <string name="sleep_timer_minutes_value">%1$d min</string>
+    <string name="sleep_timer_hours_minutes_value">%1$dh %2$dm</string>
+    <string name="sleep_timer_subtitle_end_of_song">Stops after the current track finishes</string>
+    <string name="sleep_timer_subtitle_idle">Set a countdown or stop after the current track</string>
+
+    <!-- Settings & player consistency -->
+    <string name="player_settings_hide_album_art">Hide album art</string>
+    <string name="player_settings_hide_album_art_desc">Hide the center artwork and show blurred ambient glow instead</string>
+    <string name="appearance_icon_corner_radius">Icon corner radius</string>
+    <string name="appearance_icon_corner_radius_value">Icon corner radius · %1$d%%</string>
+    <string name="romanization_select_all">Select all</string>
+    <string name="ai_custom_model">Custom</string>
+    <string name="smooth_skip_beta_title">Smooth skip (beta)</string>
+    <string name="smooth_skip_beta_desc">Hold the next button for 1.5 seconds to fade into the next song instead of cutting, matching their tempo</string>
+    <string name="smooth_skip_duration_title">Smooth skip duration</string>
+    <string name="smooth_skip_tempo_style_title">Tempo change style</string>
+    <string name="smooth_skip_tempo_playing">Playing song changes</string>
+    <string name="smooth_skip_tempo_next">Next song changes</string>
+    <string name="smooth_skip_tempo_both">Both change equally</string>
+    <string name="smooth_skip_tempo_beat_align_override">Next song changes (set by Beat align)</string>
+    <string name="smooth_skip_max_tempo_title">Max tempo change</string>
+    <string name="smooth_skip_max_tempo_desc">Songs can speed up or slow down by up to %1$d%% to match each other\'s tempo</string>
+    <string name="smooth_skip_beat_align_title">Beat align (beta)</string>
+    <string name="smooth_skip_beat_align_desc">Also line up the beats of both songs when you smooth skip. Uses the \"Next song changes\" tempo style</string>
+    <string name="smooth_skip_bass_swap_title">Bass swap</string>
+    <string name="smooth_skip_bass_swap_desc">Trade the two songs\' basslines in the middle of a smooth skip instead of playing both at once</string>
+    <string name="appearance_menu_background">Menu background</string>
+    <string name="appearance_menu_background_frosted_following">Frosted glass (follows global blur level)</string>
+    <string name="appearance_menu_background_frosted">Frosted glass</string>
+    <string name="appearance_menu_background_opaque">Opaque</string>
+    <string name="appearance_menu_blur_level">Frosted glass blur level</string>
+    <string name="appearance_menu_transparency_level">Menu transparency level</string>
+    <string name="appearance_player_blur">Player blur</string>
+    <string name="appearance_player_blur_desc">Blur %1$d dp · Opacity %2$d%%</string>
+    <string name="appearance_player_blur_slider">Blur: %1$d dp</string>
+    <string name="appearance_player_opacity_slider">Opacity: %1$d%%</string>
+    <string name="appearance_player_button_shape">Player button shape</string>
+    <string name="appearance_player_button_shape_round">Round</string>
+    <string name="appearance_player_button_shape_pill">Pill</string>
+    <string name="appearance_player_button_shape_soft">Soft</string>
+    <string name="appearance_player_style">Player style</string>
+    <string name="appearance_player_style_default">Default</string>
+    <string name="appearance_player_style_full_art">Full Art</string>
+    <string name="appearance_player_style_immersive">Immersive</string>
+    <string name="appearance_lyrics_fade_in">Lyrics fade in duration</string>
+    <string name="appearance_lyrics_fade_out">Lyrics fade out duration</string>
+    <string name="appearance_speed_dial_carousel_outline">Speed dial carousel outline</string>
 </resources>

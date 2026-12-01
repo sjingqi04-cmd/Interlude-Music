@@ -52,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -116,6 +117,7 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalDownloadUtil
+import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.LocalPlayerConnection
@@ -142,6 +144,7 @@ import com.metrolist.music.ui.component.ExpandableText
 import com.metrolist.music.ui.component.HideOnScrollFAB
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalMenuState
+import com.metrolist.music.ui.component.NavigationTitle
 import com.metrolist.music.ui.component.OverlayEditButton
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.SortHeader
@@ -179,6 +182,8 @@ fun LocalPlaylistScreen(
     val database = LocalDatabase.current
     val haptic = LocalHapticFeedback.current
     val playerConnection = LocalPlayerConnection.current ?: return
+    val listenTogetherManager = LocalListenTogetherManager.current
+    val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
 
@@ -691,16 +696,18 @@ fun LocalPlaylistScreen(
                                         onClick = {
                                             if (inSelectMode) {
                                                 onCheckedChange(!selection.contains(song.map.id))
-                                            } else if (song.song.id == mediaMetadata?.id) {
-                                                playerConnection.togglePlayPause()
-                                            } else {
-                                                playerConnection.playQueue(
-                                                    ListQueue(
-                                                        title = playlist!!.playlist.name,
-                                                        items = songs.map { it.song.toMediaItem() },
-                                                        startIndex = songs.indexOfFirst { it.map.id == song.map.id },
-                                                    ),
-                                                )
+                                            } else if (!isListenTogetherGuest) {
+                                                if (song.song.id == mediaMetadata?.id) {
+                                                    playerConnection.togglePlayPause()
+                                                } else {
+                                                    playerConnection.playQueue(
+                                                        ListQueue(
+                                                            title = playlist!!.playlist.name,
+                                                            items = songs.map { it.song.toMediaItem() },
+                                                            startIndex = songs.indexOfFirst { it.map.id == song.map.id },
+                                                        ),
+                                                    )
+                                                }
                                             }
                                         },
                                         onLongClick = {
@@ -745,6 +752,30 @@ fun LocalPlaylistScreen(
                         ) {
                             content()
                         }
+                    }
+                }
+            }
+
+            // 在线同步歌单的简介从顶部移至列表下方“关于”区块，保障首屏露出歌单曲目
+            val bottomDescription = onlinePlaylist?.description
+            if (!isSearching && !bottomDescription.isNullOrBlank()) {
+                item(key = "about_playlist_section") {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 16.dp),
+                    ) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        )
+                        NavigationTitle(title = stringResource(R.string.about_section))
+                        ExpandableText(
+                            text = bottomDescription,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            collapsedMaxLines = 4,
+                        )
                     }
                 }
             }
@@ -927,6 +958,8 @@ fun LocalPlaylistHeader(
 ) {
     val navController = LocalNavController.current
     val playerConnection = LocalPlayerConnection.current ?: return
+    val listenTogetherManager = LocalListenTogetherManager.current
+    val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
     val context = LocalContext.current
     val database = LocalDatabase.current
     val menuState = LocalMenuState.current
@@ -1079,7 +1112,9 @@ fun LocalPlaylistHeader(
         }
     val artSpacerHeight =
         with(density) {
-            ((LocalResources.current.displayMetrics.widthPixels / 1.2f) - 144).toDp()
+            ((LocalResources.current.displayMetrics.widthPixels / 1.65f) - 120f)
+                .coerceAtLeast(360f)
+                .toDp()
         }
 
     Box(modifier = modifier.fillMaxWidth()) {
@@ -1100,7 +1135,7 @@ fun LocalPlaylistHeader(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = if (fullArt) 0.dp else 8.dp, bottom = 20.dp),
+                    .padding(top = if (fullArt) 0.dp else 4.dp, bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (showEditNoteDialog) {
@@ -1135,7 +1170,7 @@ fun LocalPlaylistHeader(
                     if (fullArt) {
                         Modifier.fillMaxWidth().height(artSpacerHeight)
                     } else {
-                        Modifier.padding(top = 8.dp, bottom = 20.dp)
+                        Modifier.padding(top = 4.dp, bottom = 12.dp)
                     },
             ) {
                 when (playlist.thumbnails.size) {
@@ -1143,12 +1178,12 @@ fun LocalPlaylistHeader(
                         Surface(
                             modifier =
                                 Modifier
-                                    .size(240.dp)
+                                    .size(176.dp)
                                     .shadow(
                                         elevation = 16.dp,
-                                        shape = RoundedCornerShape(3.dp),
+                                        shape = RoundedCornerShape(6.dp),
                                     ),
-                            shape = RoundedCornerShape(3.dp),
+                            shape = RoundedCornerShape(6.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
                         ) {
                             Box(
@@ -1158,7 +1193,7 @@ fun LocalPlaylistHeader(
                                 Icon(
                                     painter = painterResource(R.drawable.queue_music),
                                     contentDescription = null,
-                                    modifier = Modifier.size(80.dp),
+                                    modifier = Modifier.size(64.dp),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -1170,13 +1205,13 @@ fun LocalPlaylistHeader(
                             Surface(
                                 modifier =
                                     Modifier
-                                        .size(240.dp)
+                                        .size(176.dp)
                                         .shadow(
-                                            elevation = 24.dp,
-                                            shape = RoundedCornerShape(3.dp),
-                                            spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
+                                            elevation = 20.dp,
+                                            shape = RoundedCornerShape(6.dp),
+                                            spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
                                         ),
-                                shape = RoundedCornerShape(3.dp),
+                                shape = RoundedCornerShape(6.dp),
                             ) {
                                 AsyncImage(
                                     model = (overrideThumbnail.value ?: playlist.thumbnails[0]).resize(1200, 1200),
@@ -1240,13 +1275,13 @@ fun LocalPlaylistHeader(
                         Surface(
                             modifier =
                                 Modifier
-                                    .size(240.dp)
+                                    .size(176.dp)
                                     .shadow(
-                                        elevation = 24.dp,
-                                        shape = RoundedCornerShape(3.dp),
-                                        spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
+                                        elevation = 20.dp,
+                                        shape = RoundedCornerShape(6.dp),
+                                        spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
                                     ),
-                            shape = RoundedCornerShape(3.dp),
+                            shape = RoundedCornerShape(6.dp),
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 listOf(
@@ -1262,7 +1297,7 @@ fun LocalPlaylistHeader(
                                         modifier =
                                             Modifier
                                                 .align(alignment)
-                                                .size(120.dp),
+                                                .size(88.dp),
                                     )
                                 }
                             }
@@ -1322,15 +1357,15 @@ fun LocalPlaylistHeader(
             // Playlist Name
             Text(
                 text = playlist.playlist.name,
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 32.dp),
+                modifier = Modifier.padding(horizontal = 24.dp),
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Metadata - Song Count • Duration
             val songCount =
@@ -1389,18 +1424,7 @@ fun LocalPlaylistHeader(
                 }
             }
 
-            val description = onlinePlaylist?.description
-            if (!description.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-
-                ExpandableText(
-                    text = description,
-                    modifier = Modifier.padding(horizontal = 32.dp),
-                    collapsedMaxLines = 3,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Action Buttons Row
             Row(
@@ -1414,16 +1438,18 @@ fun LocalPlaylistHeader(
                 // Shuffle Button - Smaller secondary button
                 Surface(
                     onClick = {
-                        playerConnection.playQueue(
-                            ListQueue(
-                                title = playlist.playlist.name,
-                                items = songs.shuffled().map { it.song.toMediaItem() },
-                            ),
-                        )
+                        if (!isListenTogetherGuest && songs.isNotEmpty()) {
+                            playerConnection.playQueue(
+                                ListQueue(
+                                    title = playlist.playlist.name,
+                                    items = songs.shuffled().map { it.song.toMediaItem() },
+                                ),
+                            )
+                        }
                     },
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -1432,7 +1458,7 @@ fun LocalPlaylistHeader(
                         Icon(
                             painter = painterResource(R.drawable.shuffle),
                             contentDescription = stringResource(R.string.shuffle),
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -1440,16 +1466,18 @@ fun LocalPlaylistHeader(
                 // Play Button - Larger primary circular button
                 Surface(
                     onClick = {
-                        playerConnection.playQueue(
-                            ListQueue(
-                                title = playlist.playlist.name,
-                                items = songs.map { it.song.toMediaItem() },
-                            ),
-                        )
+                        if (!isListenTogetherGuest && songs.isNotEmpty()) {
+                            playerConnection.playQueue(
+                                ListQueue(
+                                    title = playlist.playlist.name,
+                                    items = songs.map { it.song.toMediaItem() },
+                                ),
+                            )
+                        }
                     },
                     color = MaterialTheme.colorScheme.primary,
                     shape = CircleShape,
-                    modifier = Modifier.size(72.dp),
+                    modifier = Modifier.size(56.dp),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -1459,7 +1487,7 @@ fun LocalPlaylistHeader(
                             painter = painterResource(R.drawable.play),
                             contentDescription = stringResource(R.string.play),
                             tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(26.dp),
                         )
                     }
                 }
@@ -1521,7 +1549,7 @@ fun LocalPlaylistHeader(
                     },
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -1530,7 +1558,7 @@ fun LocalPlaylistHeader(
                         Icon(
                             painter = painterResource(R.drawable.more_vert),
                             contentDescription = null,
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }

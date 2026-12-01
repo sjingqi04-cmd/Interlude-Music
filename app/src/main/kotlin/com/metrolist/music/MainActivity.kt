@@ -459,31 +459,6 @@ class MainActivity : FragmentActivity() {
             val preferences = dataStore.data.first()
             val currentVersion = BuildConfig.BASE_VERSION_NAME
 
-            // SimpMusic Removal Migration
-            if (false && preferences[SimpMusicMigrationDoneKey] != true) { // SimpMusic is available again, migration disabled
-                safeDataStoreEdit { settings ->
-                    val currentOrder = settings[LyricsProviderOrderKey] ?: ""
-                    if (currentOrder.contains("SimpMusic")) {
-                        val orderList =
-                            currentOrder
-                                .split(",")
-                                .map { it.trim() }
-                                .filter { it.isNotBlank() && it != "SimpMusic" }
-                                .toMutableList()
-                        if (orderList.isEmpty()) {
-                            settings[LyricsProviderOrderKey] = ""
-                        } else {
-                            settings[LyricsProviderOrderKey] = orderList.joinToString(",")
-                        }
-                    }
-                    if (settings[PreferredLyricsProviderKey] == "SIMPMUSIC") {
-                        settings[PreferredLyricsProviderKey] = PreferredLyricsProvider.LRCLIB.name
-                    }
-                    settings[SimpMusicMigrationDoneKey] = true
-                    settings[LastSeenVersionKey] = currentVersion
-                }
-            }
-
             if (preferences[VideoThumbnailMigrationDoneKey] != true) {
                 database.repairMissingVideoThumbnails()
                 safeDataStoreEdit { settings ->
@@ -769,14 +744,12 @@ class MainActivity : FragmentActivity() {
             }
 
             CompositionLocalProvider(LocalDensity provides scaledDensity) {
-            // One-shot entrance animation. The window background already matches the
-            // app surface, so a short fade plus a hair of scale-up removes the hard
-            // "snap" on cold start without delaying perceived readiness.
+            // 仅使用轻量级透明度渐现，彻底移除冷启动整屏缩放造成的上下位移偏差
             val enterVisible = remember { mutableStateOf(false) }
             LaunchedEffect(Unit) { enterVisible.value = true }
             val enterProgress by animateFloatAsState(
                 targetValue = if (enterVisible.value) 1f else 0f,
-                animationSpec = tween(durationMillis = 260),
+                animationSpec = tween(durationMillis = 140),
                 label = "appEnterProgress",
             )
 
@@ -786,9 +759,6 @@ class MainActivity : FragmentActivity() {
                         .fillMaxSize()
                         .graphicsLayer {
                             alpha = enterProgress
-                            val scale = 0.985f + 0.015f * enterProgress
-                            scaleX = scale
-                            scaleY = scale
                         }
                         .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface),
             ) {
@@ -905,15 +875,17 @@ class MainActivity : FragmentActivity() {
 
                 val showRail = !forceBottomNav && (isLandscape || isTablet) && !inSearchScreen
 
+                val activeNavBarHeight = if (slimNav) SlimNavBarHeight else NavigationBarHeight
+
                 val navPadding =
                     if (shouldShowNavigationBar && !showRail) {
-                        if (slimNav) SlimNavBarHeight else NavigationBarHeight
+                        activeNavBarHeight
                     } else {
                         0.dp
                     }
 
                 val navigationBarHeight by animateDpAsState(
-                    targetValue = if (shouldShowNavigationBar && !showRail) NavigationBarHeight else 0.dp,
+                    targetValue = navPadding,
                     animationSpec = NavigationBarAnimationSpec,
                     label = "navBarHeight",
                 )
@@ -923,7 +895,7 @@ class MainActivity : FragmentActivity() {
                         dismissedBound = 0.dp,
                         collapsedBound =
                             bottomInset +
-                                (if (!showRail && shouldShowNavigationBar) navPadding else 0.dp) +
+                                navPadding +
                                 MiniPlayerBottomSpacing +
                                 MiniPlayerHeight,
                         expandedBound = maxHeight,
@@ -939,14 +911,10 @@ class MainActivity : FragmentActivity() {
                 val playerAwareWindowInsets =
                     remember(
                         bottomInset,
-                        shouldShowNavigationBar,
+                        navPadding,
                         playerBottomSheetState.isDismissed,
-                        showRail,
                     ) {
-                        var bottom = bottomInset
-                        if (shouldShowNavigationBar && !showRail) {
-                            bottom += NavigationBarHeight
-                        }
+                        var bottom = bottomInset + navPadding
                         if (!playerBottomSheetState.isDismissed) {
                             bottom += MiniPlayerHeight + MiniPlayerBottomSpacing
                         }
@@ -1061,17 +1029,26 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
-                var shouldShowTopBar by rememberSaveable { mutableStateOf(false) }
+                val initialTabRoute =
+                    remember(tabOpenedFromShortcut, defaultOpenTab) {
+                        when (tabOpenedFromShortcut ?: defaultOpenTab) {
+                            NavigationTab.HOME -> Screens.Home
+                            NavigationTab.SEARCH -> Screens.Search
+                            NavigationTab.LIBRARY -> Screens.Library
+                        }.route
+                    }
 
-                LaunchedEffect(navBackStackEntry, listenTogetherInTopBar) {
-                    val currentRoute = navBackStackEntry?.destination?.route
-                    val isListenTogetherScreen =
-                        currentRoute == Screens.ListenTogether.route ||
-                            currentRoute == "listen_together_from_topbar"
-                    shouldShowTopBar = currentRoute in topLevelScreens &&
-                        currentRoute != "settings" &&
-                        !(isListenTogetherScreen && listenTogetherInTopBar)
-                }
+                val effectiveRoute = currentRoute ?: initialTabRoute
+
+                val shouldShowTopBar =
+                    remember(effectiveRoute, listenTogetherInTopBar) {
+                        val isListenTogetherScreen =
+                            effectiveRoute == Screens.ListenTogether.route ||
+                                effectiveRoute == "listen_together_from_topbar"
+                        effectiveRoute in topLevelScreens &&
+                            effectiveRoute != "settings" &&
+                            !(isListenTogetherScreen && listenTogetherInTopBar)
+                    }
 
                 val coroutineScope = rememberCoroutineScope()
                 var sharedSong: SongItem? by remember {
@@ -1105,8 +1082,8 @@ class MainActivity : FragmentActivity() {
                 }
 
                 val currentTitleRes =
-                    remember(navBackStackEntry) {
-                        when (navBackStackEntry?.destination?.route) {
+                    remember(effectiveRoute) {
+                        when (effectiveRoute) {
                             Screens.Home.route -> R.string.home
                             Screens.Search.route -> R.string.search
                             Screens.Library.route -> R.string.filter_library
@@ -1333,7 +1310,7 @@ class MainActivity : FragmentActivity() {
                                 }
 
                             // Pre-calculate values for graphicsLayer to avoid reading state during composition
-                            val navBarTotalHeight = bottomInset + NavigationBarHeight
+                            val navBarTotalHeight = bottomInset + activeNavBarHeight
 
                             if (!showRail && currentRoute != "wrapped") {
                                 Box {
@@ -1372,6 +1349,7 @@ class MainActivity : FragmentActivity() {
                                                 // graphicsLayer runs during draw phase, not composition phase
                                                 .graphicsLayer {
                                                     val navBarHeightPx = navigationBarHeight.toPx()
+                                                    val activeHeightPx = activeNavBarHeight.toPx()
                                                     val totalHeightPx = navBarTotalHeight.toPx()
 
                                                     // Bouncy spring progress shared with the mini player below.
@@ -1379,14 +1357,14 @@ class MainActivity : FragmentActivity() {
                                                     val scrollHideOffset = totalHeightPx * scrollHideFraction
 
                                                     translationY =
-                                                        if (navBarHeightPx == 0f) {
+                                                        if (navBarHeightPx == 0f || activeHeightPx == 0f) {
                                                             totalHeightPx
                                                         } else {
                                                             // Read progress only during draw phase
                                                             val progress = playerBottomSheetState.progress.coerceIn(0f, 1f)
                                                             val slideOffset = totalHeightPx * progress
                                                             val hideOffset =
-                                                                totalHeightPx * (1 - navBarHeightPx / NavigationBarHeight.toPx())
+                                                                totalHeightPx * (1 - navBarHeightPx / activeHeightPx)
                                                             slideOffset + hideOffset + scrollHideOffset
                                                         }
 
@@ -1395,10 +1373,10 @@ class MainActivity : FragmentActivity() {
                                                     alpha =
                                                         if (!frostedUi) {
                                                             (1f - scrollHideFraction)
-                                                        } else if (navBarHeightPx == 0f) {
+                                                        } else if (navBarHeightPx == 0f || activeHeightPx == 0f) {
                                                             0f
                                                         } else {
-                                                            val shown = (navBarHeightPx / NavigationBarHeight.toPx()).coerceIn(0f, 1f)
+                                                            val shown = (navBarHeightPx / activeHeightPx).coerceIn(0f, 1f)
                                                             shown * (1f - playerBottomSheetState.progress.coerceIn(0f, 1f)) * (1f - scrollHideFraction)
                                                         }
                                                 },
@@ -1511,43 +1489,36 @@ class MainActivity : FragmentActivity() {
                                             NavigationTab.LIBRARY -> Screens.Library
                                         }.route,
                                     enterTransition = {
-                                        val currentRouteIndex = routeIndexMap[targetState.destination.route] ?: -1
-                                        val previousRouteIndex = routeIndexMap[initialState.destination.route] ?: -1
-
-                                        if (currentRouteIndex == -1 || currentRouteIndex > previousRouteIndex) {
-                                            slideInHorizontally { it / 8 } + fadeIn(tween(200))
+                                        val isTopTabSwitch =
+                                            routeIndexMap.containsKey(initialState.destination.route) &&
+                                                routeIndexMap.containsKey(targetState.destination.route)
+                                        if (isTopTabSwitch) {
+                                            fadeIn(tween(130))
                                         } else {
-                                            slideInHorizontally { -it / 8 } + fadeIn(tween(200))
+                                            slideInHorizontally(tween(180)) { it / 16 } + fadeIn(tween(160))
                                         }
                                     },
                                     exitTransition = {
-                                        val currentRouteIndex = routeIndexMap[initialState.destination.route] ?: -1
-                                        val targetRouteIndex = routeIndexMap[targetState.destination.route] ?: -1
-
-                                        if (targetRouteIndex == -1 || targetRouteIndex > currentRouteIndex) {
-                                            slideOutHorizontally { -it / 8 } + fadeOut(tween(200))
+                                        val isTopTabSwitch =
+                                            routeIndexMap.containsKey(initialState.destination.route) &&
+                                                routeIndexMap.containsKey(targetState.destination.route)
+                                        if (isTopTabSwitch) {
+                                            fadeOut(tween(100))
                                         } else {
-                                            slideOutHorizontally { it / 8 } + fadeOut(tween(200))
+                                            fadeOut(tween(130))
                                         }
                                     },
                                     popEnterTransition = {
-                                        val currentRouteIndex = routeIndexMap[targetState.destination.route] ?: -1
-                                        val previousRouteIndex = routeIndexMap[initialState.destination.route] ?: -1
-
-                                        if (previousRouteIndex != -1 && previousRouteIndex < currentRouteIndex) {
-                                            slideInHorizontally { it / 8 } + fadeIn(tween(200))
-                                        } else {
-                                            slideInHorizontally { -it / 8 } + fadeIn(tween(200))
-                                        }
+                                        fadeIn(tween(140))
                                     },
                                     popExitTransition = {
-                                        val currentRouteIndex = routeIndexMap[initialState.destination.route] ?: -1
-                                        val targetRouteIndex = routeIndexMap[targetState.destination.route] ?: -1
-
-                                        if (currentRouteIndex != -1 && currentRouteIndex < targetRouteIndex) {
-                                            slideOutHorizontally { -it / 8 } + fadeOut(tween(200))
+                                        val isTopTabSwitch =
+                                            routeIndexMap.containsKey(initialState.destination.route) &&
+                                                routeIndexMap.containsKey(targetState.destination.route)
+                                        if (isTopTabSwitch) {
+                                            fadeOut(tween(100))
                                         } else {
-                                            slideOutHorizontally { it / 8 } + fadeOut(tween(200))
+                                            slideOutHorizontally(tween(160)) { it / 16 } + fadeOut(tween(140))
                                         }
                                     },
                                     modifier = Modifier.nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),

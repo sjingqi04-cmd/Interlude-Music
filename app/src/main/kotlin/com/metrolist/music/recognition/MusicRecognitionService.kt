@@ -151,16 +151,18 @@ object MusicRecognitionService {
             }
         }
 
+        val token = ++runToken
         _recognitionStatus.value = RecognitionStatus.Listening
         Timber.tag(TAG).d("Starting music recognition (continuous=%s, source=%s)", continuous, source)
 
         try {
             if (continuous) {
-                return@withContext recognizeContinuously(context, source, projection)
+                return@withContext recognizeContinuously(context, source, projection, token)
             }
 
             // Step 1: Record audio
-            val audioData = recordAudio(source, projection)
+            val audioData = recordAudio(source, projection, token)
+            if (token != runToken) return@withContext _recognitionStatus.value
             Timber.tag(TAG).d("Audio recorded: %d bytes", audioData.size)
 
             if (source == RecognitionSource.PLAYBACK && isSilentPcm(audioData, audioData.size)) {
@@ -174,6 +176,7 @@ object MusicRecognitionService {
             // Steps 2-4: resample, fingerprint and query Shazam
             identify(audioData).fold(
                 onSuccess = { recognitionResult ->
+                    if (token != runToken) return@withContext _recognitionStatus.value
                     Timber.tag(TAG).i(
                         "Recognition successful: '%s' by %s (matchOffsetMs=%s)",
                         recognitionResult.title,
@@ -183,6 +186,7 @@ object MusicRecognitionService {
                     publishSuccess(recognitionResult, recordingStartElapsedMs)
                 },
                 onFailure = { error ->
+                    if (token != runToken) return@withContext _recognitionStatus.value
                     Timber.tag(TAG).w(error, "Recognition API returned failure: %s", error.message)
                     _recognitionStatus.value = failureStatus(error)
                 }
@@ -192,6 +196,7 @@ object MusicRecognitionService {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
+            if (token != runToken) return@withContext _recognitionStatus.value
             Timber.tag(TAG).e(e, "Recognition failed with exception")
             _recognitionStatus.value = RecognitionStatus.Error(e.message ?: "Recognition failed")
             _recognitionStatus.value
@@ -272,15 +277,24 @@ object MusicRecognitionService {
      * window every few seconds (one request at a time) until Shazam finds a match.
      * Each attempt remembers when its own window started so synced playback stays accurate.
      */
+    private fun safeAudioBufferSize(): Int {
+        val minSize = AudioRecord.getMinBufferSize(RECORDING_SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
+        return (minSize.takeIf { it > 0 } ?: (RECORDING_SAMPLE_RATE * 2 / 4)).coerceAtLeast(4096)
+    }
+
     @SuppressLint("MissingPermission")
     private suspend fun recognizeContinuously(
         context: Context,
         source: RecognitionSource,
         projection: MediaProjection?,
+        token: Int,
     ): RecognitionStatus = coroutineScope {
-        val token = ++runToken
-        val bufferSize = AudioRecord.getMinBufferSize(RECORDING_SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
+        val bufferSize = safeAudioBufferSize()
         val audioRecord = createAudioRecord(source, projection, bufferSize)
+        if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+            audioRecord.release()
+            throw IllegalStateException("AudioRecord failed to initialize")
+        }
 
         val ring = ByteArray((CONTINUOUS_MAX_WINDOW_MS * BYTES_PER_MS).toInt() and 1.inv())
         var writePos = 0
@@ -416,15 +430,16 @@ object MusicRecognitionService {
     private suspend fun recordAudio(
         source: RecognitionSource,
         projection: MediaProjection?,
+        token: Int,
     ): ByteArray = withContext(Dispatchers.IO) {
-        val bufferSize = AudioRecord.getMinBufferSize(
-            RECORDING_SAMPLE_RATE,
-            CHANNEL_CONFIG,
-            AUDIO_FORMAT
-        )
+        val bufferSize = safeAudioBufferSize()
         Timber.tag(TAG).d("Recording audio: sampleRate=%d, bufferSize=%d, durationMs=%d", RECORDING_SAMPLE_RATE, bufferSize, RECORDING_DURATION_MS)
 
         val audioRecord = createAudioRecord(source, projection, bufferSize)
+        if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+            audioRecord.release()
+            throw IllegalStateException("AudioRecord failed to initialize")
+        }
 
         val outputStream = ByteArrayOutputStream()
         val buffer = ByteArray(bufferSize)
@@ -435,7 +450,10 @@ object MusicRecognitionService {
             recordingStartElapsedMs = SystemClock.elapsedRealtime()
             Timber.tag(TAG).d("AudioRecord started, recording for %dms", RECORDING_DURATION_MS)
 
-            while (System.currentTimeMillis() - startTime < RECORDING_DURATION_MS && isActive) {
+            while (System.currentTimeMillis() - startTime < RECORDING_DURATION_MS &&
+                isActive &&
+                token == runToken
+            ) {
                 val bytesRead = audioRecord.read(buffer, 0, bufferSize)
                 if (bytesRead > 0) {
                     outputStream.write(buffer, 0, bytesRead)
@@ -443,7 +461,7 @@ object MusicRecognitionService {
                 }
             }
         } finally {
-            audioRecord.stop()
+            runCatching { audioRecord.stop() }
             audioRecord.release()
             _audioLevel.value = 0f
         }

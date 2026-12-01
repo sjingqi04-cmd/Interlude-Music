@@ -32,7 +32,7 @@ object SearchPage {
                 ?.text
                 ?.runs
                 ?.splitBySeparator()
-                ?: return null
+                .orEmpty()
         return when {
             // CRITICAL: Check isEpisode BEFORE isSong — both can match isSong (watchEndpoint or
             // null navigationEndpoint), so episodes must be identified first.
@@ -120,7 +120,20 @@ object SearchPage {
                 val metadataRuns = renderer.flexColumns
                     .drop(1)
                     .flatMap { it.musicResponsiveListItemFlexColumnRenderer.text?.runs.orEmpty() }
-                val artists = PageHelper.extractArtists(metadataRuns).ifEmpty { fallbackArtists }
+                val extractedArtists = PageHelper.extractArtists(metadataRuns).ifEmpty { fallbackArtists }
+                val fallbackArtistList =
+                    if (extractedArtists.isNotEmpty()) {
+                        extractedArtists
+                    } else {
+                        secondaryLine
+                            .firstOrNull()
+                            ?.firstOrNull()
+                            ?.text
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() && PageHelper.extractDuration(metadataRuns) == null }
+                            ?.let { listOf(Artist(name = it, id = null)) }
+                            ?: emptyList()
+                    }
                 val albumRun = PageHelper.extractRuns(renderer.flexColumns, "MUSIC_PAGE_TYPE_ALBUM").firstOrNull()
 
                 SongItem(
@@ -140,9 +153,11 @@ object SearchPage {
                             ?.musicResponsiveListItemFlexColumnRenderer
                             ?.text
                             ?.runs
-                            ?.firstOrNull()
-                            ?.text ?: return null,
-                    artists = artists.ifEmpty { return null },
+                            ?.joinToString(separator = "") { it.text }
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: return null,
+                    artists = fallbackArtistList,
                     album = albumRun?.let {
                         Album(
                             name = it.text,
@@ -151,7 +166,7 @@ object SearchPage {
                     },
                     duration = PageHelper.extractDuration(metadataRuns),
                     musicVideoType = renderer.musicVideoType,
-                    thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: return null,
+                    thumbnail = renderer.thumbnail?.getThumbnailUrl().orEmpty(),
                     explicit =
                         renderer.badges?.find {
                             it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"

@@ -110,36 +110,31 @@ fun AiSettings(navController: NavController) {
         mapOf(
             "OpenRouter" to
                 listOf(
-                    "inception/mercury-2.5-preview", // really fucking fast
-                    "meta/muse-spark-1.3", // cheap
-                    "z-ai/glm-5.3-flash", // pretty fast and cheap
-                    "qwen/qwen3.8-flash", // good for chinese
-                    "~deepseek/deepseek-v4-flash-latest",
-                    "~openai/gpt-mini-latest",
-                    "openai/gpt-oss-120b",
-                    "~google/gemini-flash-latest",
+                    "google/gemini-2.5-flash-lite",
+                    "google/gemini-2.5-flash",
+                    "deepseek/deepseek-chat-v3-0324",
+                    "qwen/qwen3-235b-a22b",
+                    "openai/gpt-4.1-mini",
+                    "anthropic/claude-3.5-haiku",
                 ),
             "OpenAI" to
                 listOf(
-                    "gpt-5.6-sol",
-                    "gpt-5.6-terra",
-                    "gpt-5.6-luna",
-                    "gpt-5.5-2026-04-23",
-                    "gpt-5.4-2026-03-05",
+                    "gpt-4.1-mini",
+                    "gpt-4.1",
+                    "gpt-4o-mini",
+                    "gpt-4o",
                 ),
             "Claude" to
                 listOf(
-                    "claude-opus-5",
-                    "claude-sonnet-5",
-                    "claude-haiku-4-5-20251001",
-                    "claude-fable-5-1",
+                    "claude-sonnet-4-20250514",
+                    "claude-3-7-sonnet-20250219",
+                    "claude-3-5-haiku-20241022",
                 ),
             "Gemini" to
                 listOf(
-                    "gemini-flash-lite-latest",
-                    "gemini-pro-latest",
-                    "gemini-flash-latest",
-                    "gemini-3.8-flash",
+                    "gemini-2.5-flash-lite",
+                    "gemini-2.5-flash",
+                    "gemini-2.5-pro",
                 ),
             "Perplexity" to
                 listOf(
@@ -149,20 +144,18 @@ fun AiSettings(navController: NavController) {
                 ),
             "XAi" to
                 listOf(
-                    "grok-4.3",
-                    "grok-4.6",
-                    "grok-4.1-fast",
+                    "grok-3-mini",
+                    "grok-3",
                 ),
             "Mistral" to
                 listOf(
                     "mistral-large-latest",
                     "mistral-medium-latest",
                     "mistral-small-latest",
-                    "mistral-tiny-latest",
                 ),
             "Inception" to
                 listOf(
-                    "mercury-2", // insanely fast diffusion LLM, supports structured outputs
+                    "mercury-2", // 支持结构化输出的快速扩散模型
                 ),
             "DeepL" to listOf(),
             "Custom" to listOf(),
@@ -425,7 +418,7 @@ fun AiSettings(navController: NavController) {
             current = if (openRouterModel in commonModels) openRouterModel else "custom_input",
             values = commonModels + "custom_input",
             valueText = {
-                if (it == "custom_input") "Custom" else it
+                if (it == "custom_input") stringResource(R.string.ai_custom_model) else it
             },
         )
     }
@@ -532,68 +525,64 @@ fun AiSettings(navController: NavController) {
                 ).filterNotNull(),
         )
 
-        Spacer(modifier = Modifier.height(27.dp))
+        if (aiProvider != "Free") {
+            Spacer(modifier = Modifier.height(27.dp))
 
-        Material3SettingsGroup(
-            title = if (aiProvider == "Free") {
-                stringResource(R.string.ai_credentials_optional)
-            } else {
-                stringResource(R.string.ai_setup_guide)
-            },
-            items =
-                buildList {
-                    if (aiProvider == "DeepL") {
-                        add(
-                            Material3SettingsItem(
-                                icon = painterResource(R.drawable.key),
-                                title = { Text("DeepL ${stringResource(R.string.ai_api_key)}") },
-                                description = {
-                                    Text(
-                                        if (deeplApiKey.isNotEmpty()) {
-                                            "•".repeat(minOf(deeplApiKey.length, 8))
-                                        } else {
-                                            stringResource(R.string.not_set)
-                                        },
-                                    )
-                                },
-                                onClick = { showDeeplApiKeyDialog = true },
-                            ),
-                        )
-                        add(
-                            Material3SettingsItem(
-                                icon = painterResource(R.drawable.tune),
-                                title = { Text(stringResource(R.string.ai_deepl_formality)) },
-                                description = {
-                                    Text(
-                                        when (deeplFormality) {
-                                            "default" -> stringResource(R.string.ai_deepl_formality_default)
-                                            "more" -> stringResource(R.string.ai_deepl_formality_more)
-                                            "less" -> stringResource(R.string.ai_deepl_formality_less)
-                                            else -> deeplFormality
-                                        },
-                                    )
-                                },
-                                onClick = { showDeeplFormalityDialog = true },
-                            ),
-                        )
-                    } else {
-                        add(
-                            Material3SettingsItem(
-                                icon = painterResource(R.drawable.key),
-                                title = { Text(stringResource(R.string.ai_api_key)) },
-                                description = {
-                                    Text(
-                                        if (openRouterApiKey.isNotEmpty()) {
-                                            "•".repeat(minOf(openRouterApiKey.length, 8))
-                                        } else {
-                                            stringResource(R.string.not_set)
-                                        },
-                                    )
-                                },
-                                onClick = { showApiKeyDialog = true },
-                            ),
-                        )
-                        if (aiProvider != "Free") {
+            Material3SettingsGroup(
+                title = stringResource(R.string.ai_setup_guide),
+                items =
+                    buildList {
+                        if (aiProvider == "DeepL") {
+                            add(
+                                Material3SettingsItem(
+                                    icon = painterResource(R.drawable.key),
+                                    title = { Text("DeepL ${stringResource(R.string.ai_api_key)}") },
+                                    description = {
+                                        Text(
+                                            if (deeplApiKey.isNotEmpty()) {
+                                                "•".repeat(minOf(deeplApiKey.length, 8))
+                                            } else {
+                                                stringResource(R.string.not_set)
+                                            },
+                                        )
+                                    },
+                                    onClick = { showDeeplApiKeyDialog = true },
+                                ),
+                            )
+                            add(
+                                Material3SettingsItem(
+                                    icon = painterResource(R.drawable.tune),
+                                    title = { Text(stringResource(R.string.ai_deepl_formality)) },
+                                    description = {
+                                        Text(
+                                            when (deeplFormality) {
+                                                "default" -> stringResource(R.string.ai_deepl_formality_default)
+                                                "more" -> stringResource(R.string.ai_deepl_formality_more)
+                                                "less" -> stringResource(R.string.ai_deepl_formality_less)
+                                                else -> deeplFormality
+                                            },
+                                        )
+                                    },
+                                    onClick = { showDeeplFormalityDialog = true },
+                                ),
+                            )
+                        } else {
+                            add(
+                                Material3SettingsItem(
+                                    icon = painterResource(R.drawable.key),
+                                    title = { Text(stringResource(R.string.ai_api_key)) },
+                                    description = {
+                                        Text(
+                                            if (openRouterApiKey.isNotEmpty()) {
+                                                "•".repeat(minOf(openRouterApiKey.length, 8))
+                                            } else {
+                                                stringResource(R.string.not_set)
+                                            },
+                                        )
+                                    },
+                                    onClick = { showApiKeyDialog = true },
+                                ),
+                            )
                             add(
                                 Material3SettingsItem(
                                     icon = painterResource(R.drawable.discover_tune),
@@ -603,9 +592,9 @@ fun AiSettings(navController: NavController) {
                                 ),
                             )
                         }
-                    }
-                },
-        )
+                    },
+            )
+        }
 
         Spacer(modifier = Modifier.height(27.dp))
 

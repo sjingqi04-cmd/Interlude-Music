@@ -73,6 +73,8 @@ class SleepTimer(
             pauseWhenSongEnd = true
             stopAfterCurrentSongOnTimeout = false
             triggerTime = -1L
+            // 必须在启动协程前就激活标志位，防止子协程抢先检查 while (isActive) 时误退出
+            setActive(true)
             if (fadeOutEnabled) {
                 sleepTimerJob =
                     scope.launch {
@@ -86,6 +88,7 @@ class SleepTimer(
             pauseWhenSongEnd = false
             stopAfterCurrentSongOnTimeout = stopAfterCurrentSong
             triggerTime = System.currentTimeMillis() + minute.minutes.inWholeMilliseconds
+            setActive(true)
             sleepTimerJob =
                 scope.launch {
                     while (this@SleepTimer.isActive) {
@@ -114,7 +117,6 @@ class SleepTimer(
                     }
                 }
         }
-        setActive(true)
     }
 
     /**

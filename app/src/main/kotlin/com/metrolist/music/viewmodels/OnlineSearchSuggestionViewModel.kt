@@ -22,6 +22,7 @@ import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.SearchHistory
+import com.metrolist.music.db.entities.Song
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -29,6 +30,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -50,7 +53,8 @@ class OnlineSearchSuggestionViewModel
             viewModelScope.launch {
                 query
                     .flatMapLatest { query ->
-                        if (query.isEmpty()) {
+                        val trimmedQuery = query.trim()
+                        if (trimmedQuery.isEmpty()) {
                             database.searchHistory().map { history ->
                                 SearchSuggestionViewState(
                                     history = history,
@@ -58,12 +62,12 @@ class OnlineSearchSuggestionViewModel
                             }
                         } else {
                             // Check if query is a YouTube URL
-                            val parsedUrl = YouTubeUrlParser.parse(query)
+                            val parsedUrl = YouTubeUrlParser.parse(trimmedQuery)
                             if (parsedUrl != null) {
                                 // Fetch content from YouTube URL
                                 val parsedItem = fetchParsedUrlItem(parsedUrl)
                                 database
-                                    .searchHistory(query)
+                                    .searchHistory(trimmedQuery)
                                     .map { it.take(3) }
                                     .map { history ->
                                         SearchSuggestionViewState(
@@ -75,14 +79,28 @@ class OnlineSearchSuggestionViewModel
                                         )
                                     }
                             } else {
-                                val result = YouTube.searchSuggestions(query).getOrNull()
-                                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+                                // 先用 channelFlow 立即放出本地历史 + 本地曲库匹配，同时异步请求线上联想词，不让弱网卡住本地直搜
+                                channelFlow {
+                                    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+                                    val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+                                    val remoteSuggestions = MutableStateFlow<com.metrolist.innertube.models.SearchSuggestions?>(null)
 
-                                database
-                                    .searchHistory(query)
-                                    .map { it.take(3) }
-                                    .map { history ->
+                                    launch {
+                                        remoteSuggestions.value =
+                                            YouTube.searchSuggestions(trimmedQuery).getOrNull()
+                                    }
+
+                                    combine(
+                                        database.searchHistory(trimmedQuery).map { it.take(3) },
+                                        database.searchSongsExtended(trimmedQuery, 4),
+                                        remoteSuggestions,
+                                    ) { history, localMatches, result ->
+                                        val filteredLocal =
+                                            localMatches.filter { song ->
+                                                (!hideExplicit || !song.song.explicit) &&
+                                                    (!hideVideoSongs || !song.song.isVideo)
+                                            }
+                                        val localIds = filteredLocal.map { it.id }.toHashSet()
                                         SearchSuggestionViewState(
                                             history = history,
                                             suggestions =
@@ -91,15 +109,18 @@ class OnlineSearchSuggestionViewModel
                                                     ?.filter { suggestionQuery ->
                                                         history.none { it.query == suggestionQuery }
                                                     }.orEmpty(),
+                                            localSongs = filteredLocal,
                                             items =
                                                 result
                                                     ?.recommendedItems
+                                                    ?.filterNot { it.id in localIds }
                                                     ?.distinctBy { it.id }
                                                     ?.filterExplicit(hideExplicit)
                                                     ?.filterVideoSongs(hideVideoSongs)
                                                     .orEmpty(),
                                         )
-                                    }
+                                    }.collect { send(it) }
+                                }
                             }
                         }
                     }.collect {
@@ -165,6 +186,7 @@ class OnlineSearchSuggestionViewModel
 data class SearchSuggestionViewState(
     val history: List<SearchHistory> = emptyList(),
     val suggestions: List<String> = emptyList(),
+    val localSongs: List<Song> = emptyList(),
     val items: List<YTItem> = emptyList(),
     val parsedUrlItem: YTItem? = null,
     val isUrlQuery: Boolean = false,

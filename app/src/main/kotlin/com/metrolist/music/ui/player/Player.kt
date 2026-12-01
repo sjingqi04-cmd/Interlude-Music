@@ -105,6 +105,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -269,13 +271,6 @@ fun BottomSheetPlayer(
         key = PlayerBackgroundStyleKey,
         defaultValue = PlayerBackgroundStyle.DEFAULT,
     )
-
-    LaunchedEffect(useFullArtTest, playerBackground, cropAlbumArt) {
-        if (useFullArtTest) {
-            if (playerBackground != PlayerBackgroundStyle.BLUR) playerBackground = PlayerBackgroundStyle.BLUR
-            if (cropAlbumArt) cropAlbumArt = false
-        }
-    }
     val playerButtonsStyle by rememberEnumPreference(
         key = PlayerButtonsStyleKey,
         defaultValue = PlayerButtonsStyle.DEFAULT,
@@ -356,8 +351,13 @@ fun BottomSheetPlayer(
         }
 
     val playbackState by playerConnection.playbackState.collectAsState()
+    val playbackError by playerConnection.error.collectAsStateWithLifecycle(initialValue = null)
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
     val currentSong by playerConnection.currentSong.collectAsStateWithLifecycle(initialValue = null)
+    val isCurrentFavorite =
+        currentSong?.song?.let { song ->
+            if (song.isEpisode) song.inLibrary != null else song.liked
+        } == true
     val automix by playerConnection.service.automixItems.collectAsStateWithLifecycle()
     val repeatMode by playerConnection.repeatMode.collectAsStateWithLifecycle()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsStateWithLifecycle()
@@ -382,6 +382,7 @@ fun BottomSheetPlayer(
             }
         }
     val isCasting by castHandler?.isCasting?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
+    val isBuffering = isBufferingPlayback(playbackState, isCasting)
     val castPosition by castHandler?.castPosition?.collectAsStateWithLifecycle() ?: remember { mutableLongStateOf(0L) }
     val castDuration by castHandler?.castDuration?.collectAsStateWithLifecycle() ?: remember { mutableLongStateOf(0L) }
     val castIsPlaying by castHandler?.castIsPlaying?.collectAsState() ?: remember { mutableStateOf(false) }
@@ -440,8 +441,10 @@ fun BottomSheetPlayer(
     }
     val gradientColorsCache = remember { mutableMapOf<String, List<Color>>() }
 
-    if (!canSkipNext && automix.isNotEmpty()) {
-        playerConnection.service.addToQueueAutomix(automix[0], 0)
+    LaunchedEffect(canSkipNext, automix.firstOrNull()?.mediaId) {
+        if (!canSkipNext && automix.isNotEmpty()) {
+            playerConnection.service.addToQueueAutomix(automix[0], 0)
+        }
     }
 
     val defaultGradientColors = listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.surfaceVariant)
@@ -652,198 +655,12 @@ fun BottomSheetPlayer(
         mutableStateOf(false)
     }
 
-    val sleepTimerDefault by rememberPreference(SleepTimerDefaultKey, 30f)
-    var sleepTimerValue by remember { mutableFloatStateOf(sleepTimerDefault) }
-    val isAtDefault by remember {
-        derivedStateOf { sleepTimerValue.roundToInt() == sleepTimerDefault.roundToInt() }
-    }
-    LaunchedEffect(sleepTimerDefault) { sleepTimerValue = sleepTimerDefault }
-    val sleepTimerStopAfterCurrentSong by rememberPreference(SleepTimerStopAfterCurrentSongKey, false)
-    val sleepTimerFadeOut by rememberPreference(SleepTimerFadeOutKey, false)
-
-    // Dialog-local copy of the on/off state: OK flips it immediately, and it
-    // re-syncs whenever the service flow changes (natural expiry, elsewhere).
-    var dialogTimerOn by remember { mutableStateOf(sleepTimerEnabled) }
-    LaunchedEffect(sleepTimerEnabled) { dialogTimerOn = sleepTimerEnabled }
-
     if (showSleepTimerDialog) {
-        AlertDialog(
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-            onDismissRequest = { showSleepTimerDialog = false },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.bedtime),
-                    contentDescription = null,
-                )
-            },
-            title = { Text(stringResource(R.string.sleep_timer)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val minutes = sleepTimerValue.roundToInt().coerceIn(1, 600)
-                        val started = runCatching {
-                            playerConnection.service.sleepTimer?.start(
-                                minute = minutes,
-                                stopAfterCurrentSong = sleepTimerStopAfterCurrentSong,
-                                fadeOut = sleepTimerFadeOut,
-                            )
-                        }.isSuccess
-                        if (started) {
-                            // Flip to "running" here as well so the new state shows up
-                            // even before the flow round-trips through the service.
-                            dialogTimerOn = true
-                            Toast.makeText(
-                                context,
-                                String.format(sleepTimerDefaultSetTemplate, minutes),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
-                ) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showSleepTimerDialog = false },
-                ) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
-            text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text =
-                            pluralStringResource(
-                                R.plurals.minute,
-                                sleepTimerValue.roundToInt(),
-                                sleepTimerValue.roundToInt(),
-                            ),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-
-                    Slider(
-                        value = sleepTimerValue.coerceIn(5f, 120f),
-                        onValueChange = { sleepTimerValue = it },
-                        valueRange = 5f..120f,
-                        steps = (120 - 5) / 5 - 1,
-                    )
-
-                    Spacer(Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (isAtDefault) {
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        context.safeDataStoreEdit { settings ->
-                                            settings[SleepTimerDefaultKey] = sleepTimerValue
-                                        }
-                                    }
-                                    Toast.makeText(
-                                        context,
-                                        String.format(sleepTimerDefaultSetTemplate, sleepTimerValue.roundToInt()),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                            ) {
-                                Text(
-                                    stringResource(R.string.set_as_default),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                )
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        context.safeDataStoreEdit { settings ->
-                                            settings[SleepTimerDefaultKey] = sleepTimerValue
-                                        }
-                                    }
-                                    Toast.makeText(
-                                        context,
-                                        String.format(sleepTimerDefaultSetTemplate, sleepTimerValue.roundToInt()),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    stringResource(R.string.set_as_default),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                )
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                showSleepTimerDialog = false
-                                playerConnection.service.sleepTimer?.start(minute = -1)
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(
-                                stringResource(R.string.end_of_song),
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                            )
-                        }
-                    }
-
-                    // Clear on/off status at a glance: running -> highlighted filled
-                    // button; off -> dimmed, disabled outline button.
-                    Text(
-                        text = if (dialogTimerOn) {
-                            stringResource(
-                                R.string.sleep_timer_running,
-                                makeTimeString(sleepTimerTimeLeft.coerceAtLeast(0L)),
-                            )
-                        } else {
-                            stringResource(R.string.sleep_timer_not_running)
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (dialogTimerOn) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    if (dialogTimerOn) {
-                        Button(
-                            onClick = {
-                                playerConnection.service.sleepTimer?.clear()
-                                dialogTimerOn = false
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                        ) {
-                            Text(stringResource(R.string.sleep_timer_off))
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {},
-                            enabled = false,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.sleep_timer_off))
-                        }
-                    }
-                }
-            },
+        SleepTimerDialog(
+            onDismiss = { showSleepTimerDialog = false },
+            playerConnection = playerConnection,
+            sleepTimerEnabled = sleepTimerEnabled,
+            sleepTimerTimeLeft = sleepTimerTimeLeft,
         )
     }
 
@@ -1531,18 +1348,21 @@ fun BottomSheetPlayer(
                         SquigglySlider(
                             value = (sliderPosition ?: displayPosition).toFloat(),
                             valueRange = 0f..(if (duration == C.TIME_UNSET) 0f else duration.toFloat()),
+                            enabled = !isListenTogetherGuest,
                             onValueChange = {
-                                sliderPosition = it.toLong()
+                                if (!isListenTogetherGuest) sliderPosition = it.toLong()
                             },
                             onValueChangeFinished = {
-                                sliderPosition?.let {
-                                    if (isCasting) {
-                                        castHandler?.seekTo(it)
-                                        lastManualSeekTime = System.currentTimeMillis()
-                                    } else {
-                                        playerConnection.player.seekTo(it)
+                                if (!isListenTogetherGuest) {
+                                    sliderPosition?.let {
+                                        if (isCasting) {
+                                            castHandler?.seekTo(it)
+                                            lastManualSeekTime = System.currentTimeMillis()
+                                        } else {
+                                            playerConnection.player.seekTo(it)
+                                        }
+                                        position = it
                                     }
-                                    position = it
                                 }
                                 sliderPosition = null
                             },
@@ -1554,18 +1374,21 @@ fun BottomSheetPlayer(
                         WavySlider(
                             value = (sliderPosition ?: displayPosition).toFloat(),
                             valueRange = 0f..(if (duration == C.TIME_UNSET) 0f else duration.toFloat()),
+                            enabled = !isListenTogetherGuest,
                             onValueChange = {
-                                sliderPosition = it.toLong()
+                                if (!isListenTogetherGuest) sliderPosition = it.toLong()
                             },
                             onValueChangeFinished = {
-                                sliderPosition?.let {
-                                    if (isCasting) {
-                                        castHandler?.seekTo(it)
-                                        lastManualSeekTime = System.currentTimeMillis()
-                                    } else {
-                                        playerConnection.player.seekTo(it)
+                                if (!isListenTogetherGuest) {
+                                    sliderPosition?.let {
+                                        if (isCasting) {
+                                            castHandler?.seekTo(it)
+                                            lastManualSeekTime = System.currentTimeMillis()
+                                        } else {
+                                            playerConnection.player.seekTo(it)
+                                        }
+                                        position = it
                                     }
-                                    position = it
                                 }
                                 sliderPosition = null
                             },
@@ -1781,22 +1604,18 @@ fun BottomSheetPlayer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center,
                                 ) {
-                                    Icon(
-                                        painter =
-                                            painterResource(
-                                                if (isListenTogetherGuest) {
-                                                    if (isMuted) R.drawable.volume_off else R.drawable.volume_up
-                                                } else {
-                                                    if (effectiveIsPlaying) R.drawable.pause else R.drawable.play
-                                                },
-                                            ),
-                                        contentDescription =
+                                    PlayPauseButtonContentWithBuffer(
+                                        iconRes =
                                             if (isListenTogetherGuest) {
-                                                if (isMuted) stringResource(R.string.unmute) else stringResource(R.string.mute)
+                                                if (isMuted) R.drawable.volume_off else R.drawable.volume_up
                                             } else {
-                                                if (effectiveIsPlaying) stringResource(R.string.pause) else stringResource(R.string.play)
+                                                if (effectiveIsPlaying) R.drawable.pause else R.drawable.play
                                             },
-                                        modifier = Modifier.size(32.dp),
+                                        iconSize = 32.dp,
+                                        iconTint = iconButtonColor,
+                                        isBuffering = isBuffering,
+                                        indicatorColor = iconButtonColor,
+                                        showIconWhileBuffering = false,
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
@@ -1869,15 +1688,17 @@ fun BottomSheetPlayer(
                                     .padding(horizontal = PlayerHorizontalPadding),
                         ) {
                             if (playerButtonShape == PlayerButtonShape.APPLE) {
+                                val canPrevApple = canSkipPrevious && !isListenTogetherGuest
+                                val canNextApple = canSkipNext && !isListenTogetherGuest
                                 androidx.compose.material3.IconButton(
                                     onClick = playerConnection::seekToPrevious,
-                                    enabled = canSkipPrevious && !isListenTogetherGuest,
+                                    enabled = canPrevApple,
                                     modifier = Modifier.size(72.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.nm_skip_previous),
                                         contentDescription = null,
-                                        tint = shapeTint,
+                                        tint = shapeTint.copy(alpha = if (canPrevApple) 1f else 0.35f),
                                         modifier = Modifier.size(44.dp),
                                     )
                                 }
@@ -1885,29 +1706,29 @@ fun BottomSheetPlayer(
                                     onClick = onPlayPauseClickShape,
                                     modifier = Modifier.size(96.dp).focusRequester(focusRequester),
                                 ) {
-                                    Icon(
-                                        painter =
-                                            painterResource(
-                                                when (playIconRes) {
-                                                    R.drawable.pause -> R.drawable.nm_pause
-                                                    R.drawable.play -> R.drawable.nm_play_arrow
-                                                    else -> playIconRes
-                                                },
-                                            ),
-                                        contentDescription = null,
-                                        tint = shapeTint,
-                                        modifier = Modifier.size(64.dp),
+                                    PlayPauseButtonContentWithBuffer(
+                                        iconRes =
+                                            when (playIconRes) {
+                                                R.drawable.pause -> R.drawable.nm_pause
+                                                R.drawable.play -> R.drawable.nm_play_arrow
+                                                else -> playIconRes
+                                            },
+                                        iconSize = 64.dp,
+                                        iconTint = shapeTint,
+                                        isBuffering = isBuffering,
+                                        indicatorColor = shapeTint,
+                                        showIconWhileBuffering = true,
                                     )
                                 }
                                 androidx.compose.material3.IconButton(
                                     onClick = playerConnection::seekToNext,
-                                    enabled = canSkipNext && !isListenTogetherGuest,
-                                    modifier = Modifier.size(72.dp).smoothSkipOnHold(),
+                                    enabled = canNextApple,
+                                    modifier = Modifier.size(72.dp).then(if (canNextApple) Modifier.smoothSkipOnHold() else Modifier),
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.nm_skip_next),
                                         contentDescription = null,
-                                        tint = shapeTint,
+                                        tint = shapeTint.copy(alpha = if (canNextApple) 1f else 0.35f),
                                         modifier = Modifier.size(44.dp),
                                     )
                                 }
@@ -1939,10 +1760,13 @@ fun BottomSheetPlayer(
                                         ),
                                     modifier = Modifier.size(88.dp).focusRequester(focusRequester),
                                 ) {
-                                    Icon(
-                                        painter = painterResource(playIconRes),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(40.dp),
+                                    PlayPauseButtonContentWithBuffer(
+                                        iconRes = playIconRes,
+                                        iconSize = 40.dp,
+                                        iconTint = iconButtonColor,
+                                        isBuffering = isBuffering,
+                                        indicatorColor = iconButtonColor,
+                                        showIconWhileBuffering = true,
                                     )
                                 }
                                 FilledIconButton(
@@ -2041,27 +1865,25 @@ fun BottomSheetPlayer(
                                         }
                                         .focusRequester(focusRequester),
                             ) {
-                                Image(
-                                    painter =
-                                        painterResource(
-                                            if (isListenTogetherGuest) {
-                                                if (isMuted) R.drawable.volume_off else R.drawable.volume_up
-                                            } else if (playbackState ==
-                                                STATE_ENDED
-                                            ) {
-                                                R.drawable.replay
-                                            } else if (effectiveIsPlaying) {
-                                                if (isAppleShape) R.drawable.nm_pause else R.drawable.pause
-                                            } else {
-                                                if (isAppleShape) R.drawable.nm_play_arrow else R.drawable.play
-                                            },
-                                        ),
-                                    contentDescription = null,
-                                    colorFilter = ColorFilter.tint(if (isAppleShape) appleTint else iconButtonColor),
-                                    modifier =
-                                        Modifier
-                                            .align(Alignment.Center)
-                                            .size(if (isAppleShape) 64.dp else 36.dp),
+                                PlayPauseButtonContentWithBuffer(
+                                    iconRes =
+                                        if (isListenTogetherGuest) {
+                                            if (isMuted) R.drawable.volume_off else R.drawable.volume_up
+                                        } else if (playbackState ==
+                                            STATE_ENDED
+                                        ) {
+                                            R.drawable.replay
+                                        } else if (effectiveIsPlaying) {
+                                            if (isAppleShape) R.drawable.nm_pause else R.drawable.pause
+                                        } else {
+                                            if (isAppleShape) R.drawable.nm_play_arrow else R.drawable.play
+                                        },
+                                    iconSize = if (isAppleShape) 64.dp else 36.dp,
+                                    iconTint = if (isAppleShape) appleTint else iconButtonColor,
+                                    isBuffering = isBuffering,
+                                    indicatorColor = if (isAppleShape) appleTint else iconButtonColor,
+                                    showIconWhileBuffering = true,
+                                    modifier = Modifier.align(Alignment.Center),
                                 )
                             }
 
@@ -2134,18 +1956,9 @@ fun BottomSheetPlayer(
                         val currentSliderPosition by rememberUpdatedState(sliderPosition)
                         val sliderPositionProvider = remember { { currentSliderPosition } }
                         val isExpandedProvider = remember(state) { { state.isExpanded } }
-                        AnimatedContent(
-                            targetState = showInlineLyrics,
-                            label = "Lyrics",
-                            transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        ) { showLyrics ->
-                            if (showLyrics) {
-                                InlineLyricsView(
-                                    mediaMetadata = mediaMetadata,
-                                    showLyrics = showLyrics,
-                                    positionProvider = { effectivePosition },
-                                )
-                            } else {
+                        CoverLyricsSwitchBox(
+                            showInlineLyrics = showInlineLyrics,
+                            coverContent = {
                                 Thumbnail(
                                     sliderPositionProvider = sliderPositionProvider,
                                     modifier = Modifier.animateContentSize(),
@@ -2153,8 +1966,15 @@ fun BottomSheetPlayer(
                                     isLandscape = true,
                                     isListenTogetherGuest = isListenTogetherGuest,
                                 )
-                            }
-                        }
+                            },
+                            lyricsContent = {
+                                InlineLyricsView(
+                                    mediaMetadata = mediaMetadata,
+                                    showLyrics = showInlineLyrics,
+                                    positionProvider = { effectivePosition },
+                                )
+                            },
+                        )
                     }
 
                     Column(
@@ -2186,11 +2006,19 @@ fun BottomSheetPlayer(
                     SpotifyStylePlayerContent(
                         mediaMetadata = mediaMetadata,
                         isPlaying = effectiveIsPlaying,
-                        isFavorite = currentSong?.song?.liked == true,
+                        isBuffering = isBuffering,
+                        isFavorite = isCurrentFavorite,
                         position = sliderPosition ?: displayPosition,
                         duration = duration,
                         shuffleOn = shuffleModeEnabled,
                         repeatMode = repeatMode,
+                        canSkipPrevious = canSkipPrevious,
+                        canSkipNext = canSkipNext,
+                        isListenTogetherGuest = isListenTogetherGuest,
+                        isEnded = playbackState == STATE_ENDED,
+                        playbackError = playbackError,
+                        onRetry = playerConnection.player::prepare,
+                        showArtwork = !hidePlayerThumbnail,
                         positionProvider = { effectivePosition },
                         onBack = state::collapseSoft,
                         onMore = {
@@ -2311,7 +2139,14 @@ fun BottomSheetPlayer(
                         title = mediaMetadata?.title ?: "",
                         artist = mediaMetadata?.artists?.joinToString { it.name } ?: "",
                         isPlaying = effectiveIsPlaying,
-                        isFavorite = currentSong?.song?.liked == true,
+                        isBuffering = isBuffering,
+                        isFavorite = isCurrentFavorite,
+                        canSkipPrevious = canSkipPrevious,
+                        canSkipNext = canSkipNext,
+                        isListenTogetherGuest = isListenTogetherGuest,
+                        isEnded = playbackState == STATE_ENDED,
+                        playbackError = playbackError,
+                        onRetry = playerConnection.player::prepare,
                         position = sliderPosition ?: displayPosition,
                         duration = duration,
                                          onPlayPause = {
@@ -2427,10 +2262,6 @@ fun BottomSheetPlayer(
                             }
                         },
                                          onQueue = { queueSheetState.expandSoft() },
-                        shuffleOn = shuffleModeEnabled,
-                        repeatMode = repeatMode,
-                        onShuffle = { playerConnection.player.shuffleModeEnabled = !shuffleModeEnabled },
-                        onRepeat = { playerConnection.player.toggleRepeatMode() },
                         textColor = TextBackgroundColor,
                         buttonColor = textButtonColor,
                         iconColor = iconButtonColor,
@@ -2480,18 +2311,21 @@ when (sliderStyle) {
                         SquigglySlider(
                             value = (sliderPosition ?: displayPosition).toFloat(),
                             valueRange = 0f..(if (duration == C.TIME_UNSET) 0f else duration.toFloat()),
+                            enabled = !isListenTogetherGuest,
                             onValueChange = {
-                                sliderPosition = it.toLong()
+                                if (!isListenTogetherGuest) sliderPosition = it.toLong()
                             },
                             onValueChangeFinished = {
-                                sliderPosition?.let {
-                                    if (isCasting) {
-                                        castHandler?.seekTo(it)
-                                        lastManualSeekTime = System.currentTimeMillis()
-                                    } else {
-                                        playerConnection.player.seekTo(it)
+                                if (!isListenTogetherGuest) {
+                                    sliderPosition?.let {
+                                        if (isCasting) {
+                                            castHandler?.seekTo(it)
+                                            lastManualSeekTime = System.currentTimeMillis()
+                                        } else {
+                                            playerConnection.player.seekTo(it)
+                                        }
+                                        position = it
                                     }
-                                    position = it
                                 }
                                 sliderPosition = null
                             },
@@ -2503,18 +2337,21 @@ when (sliderStyle) {
                         WavySlider(
                             value = (sliderPosition ?: displayPosition).toFloat(),
                             valueRange = 0f..(if (duration == C.TIME_UNSET) 0f else duration.toFloat()),
+                            enabled = !isListenTogetherGuest,
                             onValueChange = {
-                                sliderPosition = it.toLong()
+                                if (!isListenTogetherGuest) sliderPosition = it.toLong()
                             },
                             onValueChangeFinished = {
-                                sliderPosition?.let {
-                                    if (isCasting) {
-                                        castHandler?.seekTo(it)
-                                        lastManualSeekTime = System.currentTimeMillis()
-                                    } else {
-                                        playerConnection.player.seekTo(it)
+                                if (!isListenTogetherGuest) {
+                                    sliderPosition?.let {
+                                        if (isCasting) {
+                                            castHandler?.seekTo(it)
+                                            lastManualSeekTime = System.currentTimeMillis()
+                                        } else {
+                                            playerConnection.player.seekTo(it)
+                                        }
+                                        position = it
                                     }
-                                    position = it
                                 }
                                 sliderPosition = null
                             },
@@ -2584,26 +2421,24 @@ when (sliderStyle) {
                         val currentSliderPosition by rememberUpdatedState(sliderPosition)
                         val sliderPositionProvider = remember { { currentSliderPosition } }
                         val isExpandedProvider = remember(state) { { state.isExpanded } }
-                        AnimatedContent(
-                            targetState = showInlineLyrics,
-                            label = "Lyrics",
-                            transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        ) { showLyrics ->
-                            if (showLyrics) {
-                                InlineLyricsView(
-                                    mediaMetadata = mediaMetadata,
-                                    showLyrics = showLyrics,
-                                    positionProvider = { effectivePosition },
-                                )
-                            } else {
+                        CoverLyricsSwitchBox(
+                            showInlineLyrics = showInlineLyrics,
+                            coverContent = {
                                 Thumbnail(
                                     sliderPositionProvider = sliderPositionProvider,
                                     modifier = Modifier.nestedScroll(state.preUpPostDownNestedScrollConnection),
                                     isPlayerExpanded = isExpandedProvider,
                                     isListenTogetherGuest = isListenTogetherGuest,
                                 )
-                            }
-                        }
+                            },
+                            lyricsContent = {
+                                InlineLyricsView(
+                                    mediaMetadata = mediaMetadata,
+                                    showLyrics = showInlineLyrics,
+                                    positionProvider = { effectivePosition },
+                                )
+                            },
+                        )
                     }
 
                     mediaMetadata?.let {
@@ -2642,6 +2477,67 @@ when (sliderStyle) {
                     showInlineLyrics = !showInlineLyrics
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun CoverLyricsSwitchBox(
+    showInlineLyrics: Boolean,
+    coverContent: @Composable () -> Unit,
+    lyricsContent: @Composable () -> Unit,
+) {
+    // 首次展示歌词后保持双方状态常驻内存，切换时仅做硬件透明度切换并撤除隐藏层命中，消除重建卡顿
+    var lyricsEverShown by rememberSaveable { mutableStateOf(showInlineLyrics) }
+    LaunchedEffect(showInlineLyrics) {
+        if (showInlineLyrics) lyricsEverShown = true
+    }
+
+    val lyricsAlpha by animateFloatAsState(
+        targetValue = if (showInlineLyrics) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "coverLyricsAlpha",
+    )
+    val coverAlpha = 1f - lyricsAlpha
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(if (showInlineLyrics) 0f else 1f)
+                    .graphicsLayer { alpha = coverAlpha }
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) {
+                            if (coverAlpha > 0.01f) placeable.place(0, 0)
+                        }
+                    },
+        ) {
+            coverContent()
+        }
+
+        if (lyricsEverShown) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .zIndex(if (showInlineLyrics) 1f else 0f)
+                        .graphicsLayer { alpha = lyricsAlpha }
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            layout(placeable.width, placeable.height) {
+                                if (lyricsAlpha > 0.01f) placeable.place(0, 0)
+                            }
+                        },
+            ) {
+                lyricsContent()
+            }
         }
     }
 }
@@ -2695,7 +2591,6 @@ fun InlineLyricsView(
 
     LaunchedEffect(mediaMetadata?.id, currentLyrics) {
         if (mediaMetadata != null && lyricsHelper.needsFetch(currentLyrics, mediaMetadata.id)) {
-            delay(500)
             coroutineScope.launch(Dispatchers.IO) {
                 try {
                     val fetchedLyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)

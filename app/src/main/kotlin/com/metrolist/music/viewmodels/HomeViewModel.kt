@@ -49,6 +49,7 @@ import com.metrolist.music.ui.screens.wrapped.WrappedAudioService
 import com.metrolist.music.ui.screens.wrapped.WrappedConstants
 import com.metrolist.music.ui.screens.wrapped.WrappedManager
 import com.metrolist.music.utils.GenreTaste
+import com.metrolist.music.utils.HomeFavoriteRecommender
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.NotInterested
 import com.metrolist.music.utils.SyncUtils
@@ -137,6 +138,7 @@ class HomeViewModel @Inject constructor(
     }.distinctUntilChanged()
 
     val quickPicks = MutableStateFlow<List<Song>?>(null)
+    val recommendedFavorites = MutableStateFlow<List<SongItem>?>(null)
     val dailyDiscover = MutableStateFlow<List<DailyDiscoverItem>?>(null)
     val forgottenFavorites = MutableStateFlow<List<Song>?>(null)
     val timeCapsule = MutableStateFlow<List<Song>?>(null)
@@ -258,10 +260,12 @@ class HomeViewModel @Inject constructor(
             },
             timeCapsule,
             newReleases,
-        ) { lists, others, capsule, releases ->
+            recommendedFavorites,
+        ) { lists, others, capsule, releases, recommended ->
             dedupeHomeFeed(
                 pinnedIds = others.pinnedIds,
                 quickPicks = lists.quickPicks,
+                recommendedFavorites = recommended,
                 dailyDiscover = lists.dailyDiscover,
                 keepListening = lists.keepListening,
                 forgottenFavorites = lists.forgottenFavorites,
@@ -367,6 +371,7 @@ class HomeViewModel @Inject constructor(
         val b = blocked ?: NotInterested.current(context)
         if (b.songs.isEmpty() && b.artists.isEmpty()) return
         quickPicks.value = quickPicks.value?.filterNot { b.blocks(it) }
+        recommendedFavorites.value = recommendedFavorites.value?.filterNot { b.blocks(it) }
         forgottenFavorites.value = forgottenFavorites.value?.filterNot { b.blocks(it) }
         timeCapsule.value = timeCapsule.value?.filterNot { b.blocks(it) }
         keepListening.value = keepListening.value?.filterNot { b.blocks(it) }
@@ -430,6 +435,97 @@ class HomeViewModel @Inject constructor(
         // Final deduplication just in case multiple seeds recommended the same song
         dailyDiscover.value = items.toList().distinctBy { it.recommendation.id }.shuffled()
         applyBlocked()
+    }
+
+    /**
+     * 基于红心收藏、常听偏好与关联拓展生成的主页「猜你喜欢」专区。
+     */
+    private suspend fun getRecommendedFavorites() {
+        try {
+            val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+            val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+            val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+            val blocked = NotInterested.current(context)
+            val excluded = excludedIds.first()
+            val artistScores = TasteProfile.artistScores(database, blocked.artists)
+
+            val likedSongs = database.likedSongsByCreateDateDesc(limit = 40, offset = 0)
+            val fromTimeStamp = LocalDateTime.now().minusWeeks(2)
+            val topPlayed =
+                database.mostPlayedSongs(
+                    fromTimeStamp = fromTimeStamp,
+                    limit = 25,
+                    offset = 0,
+                    toTimeStamp = LocalDateTime.now(),
+                ).first()
+            val recentPlayedIds = database.recentlyPlayedSongs(limit = 15).first().map { it.id }.toHashSet()
+            val likedSongIds = likedSongs.map { it.id }.toHashSet()
+
+            val seedPool =
+                (likedSongs + topPlayed)
+                    .filterNot { it.id in excluded || blocked.blocks(it) }
+                    .distinctBy { it.id }
+                    .ifEmpty { getFollowedArtistSongs(hideVideoSongs, artistScores) }
+            if (seedPool.isEmpty()) return
+
+            val seeds =
+                TasteProfile.pickWeighted(seedPool, 4) { song ->
+                    val artistWeight = song.artists.maxOfOrNull { artistScores[it.id] ?: 0.0 } ?: 0.0
+                    1.0 + artistWeight + (if (song.id in likedSongIds) 1.5 else 0.0)
+                }
+
+            val candidates = java.util.Collections.synchronizedList(mutableListOf<HomeFavoriteRecommender.RecommendationCandidate>())
+            coroutineScope {
+                seeds.mapIndexed { index, seed ->
+                    launch(Dispatchers.IO) {
+                        val endpoint = YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull()?.relatedEndpoint ?: return@launch
+                        YouTube.related(endpoint).onSuccess { page ->
+                            val seedWeight = (seeds.size - index).toDouble() + (if (seed.id in likedSongIds) 1.0 else 0.0)
+                            page.songs
+                                .filterExplicit(hideExplicit)
+                                .filterVideoSongs(hideVideoSongs)
+                                .filterYoutubeShorts(hideYoutubeShorts)
+                                .filterNot { blocked.blocks(it) }
+                                .forEach { songItem ->
+                                    candidates.add(
+                                        HomeFavoriteRecommender.RecommendationCandidate(
+                                            song = songItem,
+                                            seedAffinity = seedWeight,
+                                            fromRemoteRelated = true,
+                                        ),
+                                    )
+                                }
+                        }
+                    }
+                }.forEach { it.join() }
+            }
+
+            // 加入一部分本地高质量红心/高频候选用以保底（弱网或无关联返回时仍能精准推歌）
+            val localBackup =
+                HomeFavoriteRecommender.localCandidatesFromSongs(
+                    songs = seedPool.filterNot { hideVideoSongs && it.song.isVideo }.take(15),
+                    seedAffinity = 1.1,
+                )
+            candidates.addAll(localBackup)
+
+            val ranked =
+                HomeFavoriteRecommender.rank(
+                    candidates = candidates.toList(),
+                    artistScores = artistScores,
+                    likedSongIds = likedSongIds,
+                    recentPlayedIds = recentPlayedIds,
+                    blockedIds = blocked.songs + excluded,
+                    blockedArtistIds = blocked.artists,
+                    limit = 20,
+                )
+
+            if (ranked.isNotEmpty()) {
+                recommendedFavorites.value = ranked
+                applyBlocked(blocked)
+            }
+        } catch (e: Exception) {
+            reportException(e)
+        }
     }
 
     /** Top songs of a few followed artists (favouring the ones listened to most), so quick picks reflect them even with no listening history. */
@@ -655,8 +751,13 @@ class HomeViewModel @Inject constructor(
 
         // Phase 1: Load essential sections in parallel — local DB (fast) + YouTube home page.
         // isLoading is set to false as soon as all Phase 1 tasks complete so the UI appears quickly.
+        val quickPicksJob = viewModelScope.launch(Dispatchers.IO) { getQuickPicks() }
         coroutineScope {
-            launch(Dispatchers.IO) { getQuickPicks() }
+            launch(Dispatchers.IO) {
+                kotlinx.coroutines.withTimeoutOrNull(1_600L) {
+                    quickPicksJob.join()
+                }
+            }
 
             launch(Dispatchers.IO) {
                 forgottenFavorites.value = database.forgottenFavorites().first()
@@ -703,6 +804,8 @@ class HomeViewModel @Inject constructor(
         isLoading.value = false
 
         // Phase 2: Heavy multi-request operations — run in background without blocking the UI.
+        viewModelScope.launch(Dispatchers.IO) { getRecommendedFavorites() }
+
         viewModelScope.launch(Dispatchers.IO) { getDailyDiscover() }
 
         viewModelScope.launch(Dispatchers.IO) { getCommunityPlaylists() }

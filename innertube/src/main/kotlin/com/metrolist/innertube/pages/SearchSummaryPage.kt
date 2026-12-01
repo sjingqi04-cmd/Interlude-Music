@@ -1,9 +1,11 @@
 package com.metrolist.innertube.pages
 
+import com.metrolist.innertube.YouTubeConstants
 import com.metrolist.innertube.models.Album
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.ArtistItem
+import com.metrolist.innertube.models.EpisodeItem
 import com.metrolist.innertube.models.MusicCardShelfRenderer
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.PodcastItem
@@ -75,39 +77,72 @@ data class SearchSummaryPage(
             this
         }
 
+    // Music sections are exempt: their artist names often use another script than the query.
+    fun filterRelevance(query: String): SearchSummaryPage {
+        val needle = query.normalizedForSearch()
+        if (needle.isEmpty()) return this
+        return SearchSummaryPage(
+            summaries.mapNotNull { summary ->
+                if (summary.title == YouTubeConstants.DEFAULT_TOP_RESULT) return@mapNotNull summary
+                val kept = summary.items.filter { !it.isDiscoveryItem() || it.matchesQuery(needle) }
+                if (kept.isEmpty()) null else SearchSummary(summary.title, kept)
+            },
+        )
+    }
+
+    private fun YTItem.isDiscoveryItem() =
+        when (this) {
+            is PodcastItem, is EpisodeItem -> true
+            is SongItem -> isEpisode
+            is ArtistItem -> isProfile
+            else -> false
+        }
+
+    private fun YTItem.matchesQuery(needle: String) =
+        when (this) {
+            is PodcastItem -> listOfNotNull(title, author?.name)
+            is EpisodeItem -> listOfNotNull(title, author?.name, podcast?.name)
+            is SongItem -> listOf(title) + artists.map { it.name }
+            else -> listOf(title)
+        }.any { it.normalizedForSearch().contains(needle) }
+
+    private fun String.normalizedForSearch() = SearchTextNormalization.normalize(this)
+
     companion object {
         fun fromMusicCardShelfRenderer(renderer: MusicCardShelfRenderer): YTItem? {
             val subtitle = renderer.subtitle.runs?.splitBySeparator()
             return when {
                 renderer.onTap.watchEndpoint != null -> {
+                    val subtitleArtists =
+                        subtitle?.getOrNull(1)?.oddElements()?.map {
+                            Artist(
+                                name = it.text,
+                                id = it.navigationEndpoint?.browseEndpoint?.browseId,
+                            )
+                        } ?: PageHelper.extractArtists(renderer.subtitle.runs)
                     SongItem(
                         id = renderer.onTap.watchEndpoint.videoId ?: return null,
                         title =
                             renderer.title.runs
-                                ?.firstOrNull()
-                                ?.text ?: return null,
-                        artists =
-                            subtitle?.getOrNull(1)?.oddElements()?.map {
-                                Artist(
-                                    name = it.text,
-                                    id = it.navigationEndpoint?.browseEndpoint?.browseId,
-                                )
-                            } ?: return null,
+                                ?.joinToString(separator = "") { it.text }
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() } ?: return null,
+                        artists = subtitleArtists,
                         album =
-                            subtitle.getOrNull(2)?.firstOrNull()?.takeIf { it.navigationEndpoint?.browseEndpoint != null }?.let {
+                            subtitle?.getOrNull(2)?.firstOrNull()?.takeIf { it.navigationEndpoint?.browseEndpoint != null }?.let {
                                 Album(
                                     name = it.text,
-                                    id = it.navigationEndpoint?.browseEndpoint?.browseId!!,
+                                    id = it.navigationEndpoint?.browseEndpoint?.browseId ?: return@let null,
                                 )
                             },
                         duration =
                             subtitle
-                                .lastOrNull()
+                                ?.lastOrNull()
                                 ?.firstOrNull()
                                 ?.text
                                 ?.parseTime(),
                         musicVideoType = renderer.onTap.musicVideoType,
-                        thumbnail = renderer.thumbnail.getThumbnailUrl() ?: return null,
+                        thumbnail = renderer.thumbnail.getThumbnailUrl().orEmpty(),
                         explicit =
                             renderer.subtitleBadges?.find {
                                 it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"

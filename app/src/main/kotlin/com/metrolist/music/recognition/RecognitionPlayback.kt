@@ -6,6 +6,7 @@
 package com.metrolist.music.recognition
 
 import android.os.SystemClock
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.metrolist.innertube.YouTube
@@ -22,8 +23,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+import kotlin.coroutines.resume
 import kotlin.math.abs
 
 /**
@@ -137,26 +141,67 @@ object RecognitionPlayback {
         connection: PlayerConnection,
         mediaId: String,
     ): ExoPlayer? {
-        val deadline = SystemClock.elapsedRealtime() + READY_TIMEOUT_MS
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val player = runCatching { connection.player }.getOrNull()
-            if (player != null &&
-                player.currentMediaItem?.mediaId == mediaId &&
-                player.playbackState == Player.STATE_READY
-            ) {
-                return player
-            }
-            delay(POLL_MS)
+        val player = runCatching { connection.player }.getOrNull() ?: return null
+        if (player.currentMediaItem?.mediaId == mediaId && player.playbackState == Player.STATE_READY) {
+            return player
         }
-        return null
+        return withTimeoutOrNull(READY_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                val listener =
+                    object : Player.Listener {
+                        private fun check() {
+                            if (player.currentMediaItem?.mediaId == mediaId &&
+                                player.playbackState == Player.STATE_READY &&
+                                cont.isActive
+                            ) {
+                                player.removeListener(this)
+                                cont.resume(player)
+                            }
+                        }
+
+                        override fun onPlaybackStateChanged(playbackState: Int) = check()
+
+                        override fun onMediaItemTransition(
+                            mediaItem: MediaItem?,
+                            reason: Int,
+                        ) = check()
+                    }
+                player.addListener(listener)
+                cont.invokeOnCancellation { player.removeListener(listener) }
+                // 注册前若已就绪，立即检查防错过状态事件
+                if (player.currentMediaItem?.mediaId == mediaId &&
+                    player.playbackState == Player.STATE_READY &&
+                    cont.isActive
+                ) {
+                    player.removeListener(listener)
+                    cont.resume(player)
+                }
+            }
+        }
     }
 
     private suspend fun awaitSeekSettled(player: ExoPlayer) {
-        // Give the player a moment to enter BUFFERING after the seek request.
+        // 先等待极短一帧让 seek 状态切换生效，然后事件驱动等待缓冲结束，彻底替代 25ms 主线程忙轮询
         delay(POLL_MS)
-        val deadline = SystemClock.elapsedRealtime() + SEEK_TIMEOUT_MS
-        while (player.playbackState == Player.STATE_BUFFERING && SystemClock.elapsedRealtime() < deadline) {
-            delay(POLL_MS)
+        if (player.playbackState != Player.STATE_BUFFERING) return
+        withTimeoutOrNull(SEEK_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                val listener =
+                    object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState != Player.STATE_BUFFERING && cont.isActive) {
+                                player.removeListener(this)
+                                cont.resume(Unit)
+                            }
+                        }
+                    }
+                player.addListener(listener)
+                cont.invokeOnCancellation { player.removeListener(listener) }
+                if (player.playbackState != Player.STATE_BUFFERING && cont.isActive) {
+                    player.removeListener(listener)
+                    cont.resume(Unit)
+                }
+            }
         }
     }
 }

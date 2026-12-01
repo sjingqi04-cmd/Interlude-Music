@@ -102,7 +102,7 @@ fun AppNavigationRail(
             val isHomeHoldItem = screen == Screens.Home && onHomeLongHold != null
             val interactionSource = remember { MutableInteractionSource() }
 
-            // Long press detection using InteractionSource
+            // 统一使用系统标准长按阈值，避免长达 15 秒无法触发首页账号快捷切换
             if (isSearchItem || isHomeHoldItem) {
                 LaunchedEffect(interactionSource) {
                     var isLongClick = false
@@ -110,7 +110,7 @@ fun AppNavigationRail(
                         when (interaction) {
                             is PressInteraction.Press -> {
                                 isLongClick = false
-                                delay(if (isHomeHoldItem) 15_000L else viewConfiguration.longPressTimeoutMillis)
+                                delay(viewConfiguration.longPressTimeoutMillis)
                                 isLongClick = true
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 if (isHomeHoldItem) onHomeLongHold.invoke() else onSearchLongClick?.invoke()
@@ -142,7 +142,14 @@ fun AppNavigationRail(
                         painter = painterResource(id = iconRes),
                         contentDescription = stringResource(screen.titleId)
                     )
-                }
+                },
+                label = {
+                    Text(
+                        text = stringResource(screen.titleId),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
             )
         }
 
@@ -183,7 +190,6 @@ fun AppNavigationBar(
             val isHomeHoldItem = screen == Screens.Home && onHomeLongHold != null
             val interactionSource = remember { MutableInteractionSource() }
 
-            // Long press detection using InteractionSource
             if (isSearchItem || isHomeHoldItem) {
                 LaunchedEffect(interactionSource) {
                     var isLongClick = false
@@ -191,7 +197,7 @@ fun AppNavigationBar(
                         when (interaction) {
                             is PressInteraction.Press -> {
                                 isLongClick = false
-                                delay(if (isHomeHoldItem) 15_000L else viewConfiguration.longPressTimeoutMillis)
+                                delay(viewConfiguration.longPressTimeoutMillis)
                                 isLongClick = true
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 if (isHomeHoldItem) onHomeLongHold.invoke() else onSearchLongClick?.invoke()

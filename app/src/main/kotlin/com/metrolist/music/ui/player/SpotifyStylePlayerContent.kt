@@ -54,7 +54,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.media3.common.PlaybackException
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -127,6 +129,14 @@ fun SpotifyStylePlayerContent(
     queueProgress: () -> Float = { 0f },
     overlay: @Composable BoxScope.() -> Unit = {},
     modifier: Modifier = Modifier,
+    isBuffering: Boolean = false,
+    canSkipPrevious: Boolean = true,
+    canSkipNext: Boolean = true,
+    isListenTogetherGuest: Boolean = false,
+    isEnded: Boolean = false,
+    playbackError: PlaybackException? = null,
+    onRetry: () -> Unit = {},
+    showArtwork: Boolean = true,
 ) {
     val title = mediaMetadata?.title.orEmpty()
     val artist = mediaMetadata?.artists?.joinToString { it.name }.orEmpty()
@@ -141,35 +151,37 @@ fun SpotifyStylePlayerContent(
     val blurCache = remember { object { var radius = Float.NaN; var effect: RenderEffect? = null } }
 
     Box(modifier.fillMaxSize().background(Color.Black)) {
-        Box(
-            Modifier.fillMaxSize().graphicsLayer {
-                val amount = backdrop()
-                renderEffect = if (amount > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val radius = blurRadiusPx * amount
-                    if (radius != blurCache.radius) {
-                        blurCache.radius = radius
-                        blurCache.effect = BlurEffect(radius, radius, TileMode.Clamp)
+        if (showArtwork) {
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    val amount = backdrop()
+                    renderEffect = if (amount > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val radius = blurRadiusPx * amount
+                        if (radius != blurCache.radius) {
+                            blurCache.radius = radius
+                            blurCache.effect = BlurEffect(radius, radius, TileMode.Clamp)
+                        }
+                        blurCache.effect
+                    } else {
+                        null
                     }
-                    blurCache.effect
-                } else {
-                    null
-                }
-            },
-        ) {
-            AsyncImage(
-                model = mediaMetadata?.thumbnailUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            CanvasArtworkOverlay(
-                title = title,
-                artist = artist,
-                isPlaying = isPlaying,
-                modifier = Modifier.fillMaxSize(),
-                crop = true,
-                allowSpotify = true,
-            )
+                },
+            ) {
+                AsyncImage(
+                    model = mediaMetadata?.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                CanvasArtworkOverlay(
+                    title = title,
+                    artist = artist,
+                    isPlaying = isPlaying,
+                    modifier = Modifier.fillMaxSize(),
+                    crop = true,
+                    allowSpotify = true,
+                )
+            }
         }
         Box(
             Modifier.fillMaxSize()
@@ -189,6 +201,14 @@ fun SpotifyStylePlayerContent(
         )
 
         overlay()
+
+        if (playbackError != null && !showLyrics) {
+            Box(
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+            ) {
+                PlaybackError(error = playbackError, retry = onRetry)
+            }
+        }
 
         Row(
             Modifier.align(Alignment.TopCenter).fillMaxWidth()
@@ -257,12 +277,12 @@ fun SpotifyStylePlayerContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = onFavorite) {
+                IconButton(onClick = onFavorite, enabled = !isListenTogetherGuest) {
                     Icon(
                         painterResource(if (isFavorite) R.drawable.favorite else R.drawable.favorite_border),
                         null,
                         tint = Color.White,
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(28.dp).alpha(if (!isListenTogetherGuest) 1f else 0.35f),
                     )
                 }
             }
@@ -271,9 +291,14 @@ fun SpotifyStylePlayerContent(
             Slider(
                 value = (dragValue ?: position.toFloat()).coerceIn(0f, total.toFloat()),
                 valueRange = 0f..total.toFloat(),
-                onValueChange = { dragValue = it },
+                enabled = !isListenTogetherGuest,
+                onValueChange = {
+                    if (!isListenTogetherGuest) dragValue = it
+                },
                 onValueChangeFinished = {
-                    dragValue?.let { onSeek(it.toLong()) }
+                    if (!isListenTogetherGuest) {
+                        dragValue?.let { onSeek(it.toLong()) }
+                    }
                     dragValue = null
                 },
                 colors = SliderDefaults.colors(
@@ -298,31 +323,55 @@ fun SpotifyStylePlayerContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = onShuffle) {
+                        val canPrev = canSkipPrevious && !isListenTogetherGuest
+                        val canNext = canSkipNext && !isListenTogetherGuest
+                        IconButton(onClick = onShuffle, enabled = !isListenTogetherGuest) {
                             Icon(
                                 painterResource(R.drawable.shuffle),
                                 null,
-                                tint = if (shuffleOn) MaterialTheme.colorScheme.primary else Color.White,
+                                tint = (if (shuffleOn) MaterialTheme.colorScheme.primary else Color.White)
+                                    .copy(alpha = if (!isListenTogetherGuest) 1f else 0.35f),
                             )
                         }
-                        IconButton(onClick = onPrevious) {
-                            Icon(painterResource(R.drawable.nm_skip_previous), null, tint = Color.White, modifier = Modifier.size(36.dp))
+                        IconButton(onClick = onPrevious, enabled = canPrev) {
+                            Icon(
+                                painterResource(R.drawable.nm_skip_previous),
+                                null,
+                                tint = Color.White.copy(alpha = if (canPrev) 1f else 0.35f),
+                                modifier = Modifier.size(36.dp),
+                            )
                         }
                         Box(
                             Modifier.size(68.dp).clip(CircleShape).background(Color.White).clickable(onClick = onPlayPause),
                             contentAlignment = Alignment.Center,
                         ) {
+                            PlayPauseButtonContentWithBuffer(
+                                iconRes =
+                                    when {
+                                        isEnded -> R.drawable.replay
+                                        isPlaying -> R.drawable.nm_pause
+                                        else -> R.drawable.nm_play_arrow
+                                    },
+                                iconSize = 36.dp,
+                                iconTint = Color.Black,
+                                isBuffering = isBuffering,
+                                indicatorColor = Color.Black,
+                                showIconWhileBuffering = true,
+                            )
+                        }
+                        IconButton(
+                            onClick = onNext,
+                            enabled = canNext,
+                            modifier = if (canNext) Modifier.smoothSkipOnHold() else Modifier,
+                        ) {
                             Icon(
-                                painterResource(if (isPlaying) R.drawable.nm_pause else R.drawable.nm_play_arrow),
+                                painterResource(R.drawable.nm_skip_next),
                                 null,
-                                tint = Color.Black,
+                                tint = Color.White.copy(alpha = if (canNext) 1f else 0.35f),
                                 modifier = Modifier.size(36.dp),
                             )
                         }
-                        IconButton(onClick = onNext, modifier = Modifier.smoothSkipOnHold()) {
-                            Icon(painterResource(R.drawable.nm_skip_next), null, tint = Color.White, modifier = Modifier.size(36.dp))
-                        }
-                        IconButton(onClick = onRepeat) {
+                        IconButton(onClick = onRepeat, enabled = !isListenTogetherGuest) {
                             Icon(
                                 painterResource(
                                     when (repeatMode) {
@@ -331,7 +380,8 @@ fun SpotifyStylePlayerContent(
                                     },
                                 ),
                                 null,
-                                tint = if (repeatMode != 0) MaterialTheme.colorScheme.primary else Color.White,
+                                tint = (if (repeatMode != 0) MaterialTheme.colorScheme.primary else Color.White)
+                                    .copy(alpha = if (!isListenTogetherGuest) 1f else 0.35f),
                             )
                         }
                     }
@@ -415,7 +465,6 @@ private fun LiveLyricLine(mediaMetadata: MediaMetadata?, positionProvider: () ->
     // Same lazy fetch the lyrics pane does, so the live line also works without opening it.
     LaunchedEffect(mediaMetadata?.id, currentLyrics) {
         if (mediaMetadata != null && lyricsHelper.needsFetch(currentLyrics, mediaMetadata.id)) {
-            delay(500)
             scope.launch(Dispatchers.IO) {
                 try {
                     val fetched = lyricsHelper.getLyrics(mediaMetadata)

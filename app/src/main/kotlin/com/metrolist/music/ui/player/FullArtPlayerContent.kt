@@ -31,7 +31,9 @@ import androidx.compose.animation.core.tween
 import coil3.compose.AsyncImage
 import com.metrolist.music.R
 import com.metrolist.music.constants.PlayerButtonShape
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.media3.common.PlaybackException
 import com.metrolist.music.constants.PlayerFadeStyle
 
 private fun fmt(ms: Long): String {
@@ -40,16 +42,29 @@ private fun fmt(ms: Long): String {
 }
 
 @Composable
-private fun SmallIcon(res: Int, tint: Color, alpha: Float = 1f, onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
-        Icon(painterResource(res), null, tint = tint.copy(alpha = alpha))
+private fun SmallIcon(
+    res: Int,
+    tint: Color,
+    alpha: Float = 1f,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, enabled = enabled) {
+        Icon(painterResource(res), null, tint = tint.copy(alpha = if (enabled) alpha else 0.35f))
     }
 }
 
 @Composable
-private fun FilledSmall(res: Int, container: Color, content: Color, onClick: () -> Unit) {
+private fun FilledSmall(
+    res: Int,
+    container: Color,
+    content: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     FilledIconButton(
         onClick = onClick,
+        enabled = enabled,
         shape = CircleShape,
         colors = IconButtonDefaults.filledIconButtonColors(containerColor = container, contentColor = content),
         modifier = Modifier.size(42.dp),
@@ -59,21 +74,60 @@ private fun FilledSmall(res: Int, container: Color, content: Color, onClick: () 
 }
 
 @Composable
-private fun BareButton(res: Int, tint: Color, iconSize: Dp, boxSize: Dp, onClick: () -> Unit, holdToSmoothSkip: Boolean = false) {
-    IconButton(onClick = onClick, modifier = Modifier.size(boxSize).then(if (holdToSmoothSkip) Modifier.smoothSkipOnHold() else Modifier)) {
-        Icon(painterResource(res), null, tint = tint, modifier = Modifier.size(iconSize))
+private fun BareButton(
+    res: Int,
+    tint: Color,
+    iconSize: Dp,
+    boxSize: Dp,
+    onClick: () -> Unit,
+    holdToSmoothSkip: Boolean = false,
+    isBuffering: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val effectiveTint = tint.copy(alpha = if (enabled) tint.alpha else 0.35f)
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(boxSize).then(if (holdToSmoothSkip && enabled) Modifier.smoothSkipOnHold() else Modifier),
+    ) {
+        PlayPauseButtonContentWithBuffer(
+            iconRes = res,
+            iconSize = iconSize,
+            iconTint = effectiveTint,
+            isBuffering = isBuffering,
+            indicatorColor = effectiveTint,
+            showIconWhileBuffering = true,
+        )
     }
 }
 
 @Composable
-private fun RoundFilled(res: Int, container: Color, content: Color, boxSize: Dp, iconSize: Dp, onClick: () -> Unit, holdToSmoothSkip: Boolean = false) {
+private fun RoundFilled(
+    res: Int,
+    container: Color,
+    content: Color,
+    boxSize: Dp,
+    iconSize: Dp,
+    onClick: () -> Unit,
+    holdToSmoothSkip: Boolean = false,
+    isBuffering: Boolean = false,
+    enabled: Boolean = true,
+) {
     FilledIconButton(
         onClick = onClick,
+        enabled = enabled,
         shape = CircleShape,
         colors = IconButtonDefaults.filledIconButtonColors(containerColor = container, contentColor = content),
-        modifier = Modifier.size(boxSize).then(if (holdToSmoothSkip) Modifier.smoothSkipOnHold() else Modifier),
+        modifier = Modifier.size(boxSize).then(if (holdToSmoothSkip && enabled) Modifier.smoothSkipOnHold() else Modifier),
     ) {
-        Icon(painterResource(res), null, modifier = Modifier.size(iconSize))
+        PlayPauseButtonContentWithBuffer(
+            iconRes = res,
+            iconSize = iconSize,
+            iconTint = LocalContentColor.current,
+            isBuffering = isBuffering,
+            indicatorColor = LocalContentColor.current,
+            showIconWhileBuffering = true,
+        )
     }
 }
 
@@ -136,8 +190,6 @@ fun FullArtPlayerContent(
     isFavorite: Boolean,
     position: Long,
     duration: Long,
-    shuffleOn: Boolean,
-    repeatMode: Int,
     buttonShape: PlayerButtonShape,
     appleButtonColor: Color = Color.Unspecified,
     fadeStyle: PlayerFadeStyle = PlayerFadeStyle.TRANSLUCENT,
@@ -150,8 +202,6 @@ fun FullArtPlayerContent(
     onQueue: () -> Unit,
     onSleepTimer: () -> Unit = {},
     sleepTimerActive: Boolean = false,
-    onShuffle: () -> Unit,
-    onRepeat: () -> Unit,
     textColor: Color,
     buttonColor: Color,
     iconColor: Color,
@@ -165,10 +215,22 @@ fun FullArtPlayerContent(
     queueProgress: () -> Float = { 0f },
     modifier: Modifier = Modifier,
     overlay: @Composable BoxScope.() -> Unit = {},
+    isBuffering: Boolean = false,
+    canSkipPrevious: Boolean = true,
+    canSkipNext: Boolean = true,
+    isListenTogetherGuest: Boolean = false,
+    isEnded: Boolean = false,
+    playbackError: PlaybackException? = null,
+    onRetry: () -> Unit = {},
 ) {
     val total = duration.coerceAtLeast(1L)
     val favRes = if (isFavorite) R.drawable.favorite else R.drawable.favorite_border
-    val playRes = if (isPlaying) R.drawable.nm_pause else R.drawable.nm_play_arrow
+    val playRes =
+        when {
+            isEnded -> R.drawable.replay
+            isPlaying -> R.drawable.nm_pause
+            else -> R.drawable.nm_play_arrow
+        }
 
     // Every song change fades the old art into the new one. The old art is worked
     // out during composition so it is on screen in the first frame of the new song.
@@ -229,6 +291,14 @@ fun FullArtPlayerContent(
 
         overlay()
 
+        if (playbackError != null && !showLyrics) {
+            Box(
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+            ) {
+                PlaybackError(error = playbackError, retry = onRetry)
+            }
+        }
+
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -251,17 +321,18 @@ fun FullArtPlayerContent(
                         style = MaterialTheme.typography.titleMedium,
                     )
                 }
-                val actionButton: @Composable (Int, () -> Unit) -> Unit = { res, click ->
+                val actionButton: @Composable (Int, Boolean, () -> Unit) -> Unit = { res, enabled, click ->
                     when (buttonShape) {
-                        PlayerButtonShape.APPLE -> BareButton(res, appleTint(textColor, appleButtonColor), 26.dp, 44.dp, click)
-                        PlayerButtonShape.PILL -> BareButton(res, textColor, 26.dp, 44.dp, click)
-                        PlayerButtonShape.ROUND -> FilledSmall(res, buttonColor, iconColor, click)
+                        PlayerButtonShape.APPLE -> BareButton(res, appleTint(textColor, appleButtonColor), 26.dp, 44.dp, click, enabled = enabled)
+                        PlayerButtonShape.PILL -> BareButton(res, textColor, 26.dp, 44.dp, click, enabled = enabled)
+                        PlayerButtonShape.ROUND -> FilledSmall(res, buttonColor, iconColor, enabled = enabled, onClick = click)
                     }
                 }
                 // Like and fullscreen stay side by side so both are reachable at any time.
-                actionButton(favRes, onFavorite)
+                actionButton(favRes, !isListenTogetherGuest, onFavorite)
                 actionButton(
                     if (isFullScreen) R.drawable.fullscreen_exit else R.drawable.fullscreen,
+                    true,
                     onFullScreen,
                 )
                 when (buttonShape) {
@@ -269,7 +340,7 @@ fun FullArtPlayerContent(
                     PlayerButtonShape.PILL -> BareButton(R.drawable.more_horiz, textColor, 26.dp, 44.dp, onMore)
                     PlayerButtonShape.ROUND -> {
                         Spacer(Modifier.width(8.dp))
-                        FilledSmall(R.drawable.more_horiz, buttonColor, iconColor, onMore)
+                        FilledSmall(R.drawable.more_horiz, buttonColor, iconColor, onClick = onMore)
                     }
                 }
             }
@@ -285,6 +356,8 @@ fun FullArtPlayerContent(
             // Fullscreen lyrics: hide the transport buttons and bottom row, keep title and seek bar.
             AnimatedVisibility(visible = !isFullScreen) {
             Column {
+            val canPrev = canSkipPrevious && !isListenTogetherGuest
+            val canNext = canSkipNext && !isListenTogetherGuest
             when (buttonShape) {
                 PlayerButtonShape.PILL -> {
                     val backSource = remember { MutableInteractionSource() }
@@ -313,6 +386,7 @@ fun FullArtPlayerContent(
                     ) {
                         FilledIconButton(
                             onClick = onPrevious,
+                            enabled = canPrev,
                             shape = RoundedCornerShape(50),
                             interactionSource = backSource,
                             colors = IconButtonDefaults.filledIconButtonColors(containerColor = sideButtonColor, contentColor = sideIconColor),
@@ -325,14 +399,24 @@ fun FullArtPlayerContent(
                             interactionSource = playSource,
                             colors = IconButtonDefaults.filledIconButtonColors(containerColor = buttonColor, contentColor = iconColor),
                             modifier = Modifier.height(68.dp).weight(playWeight),
-                        ) { Icon(painterResource(playRes), null, modifier = Modifier.size(32.dp)) }
+                        ) {
+                            PlayPauseButtonContentWithBuffer(
+                                iconRes = playRes,
+                                iconSize = 32.dp,
+                                iconTint = LocalContentColor.current,
+                                isBuffering = isBuffering,
+                                indicatorColor = LocalContentColor.current,
+                                showIconWhileBuffering = false,
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         FilledIconButton(
                             onClick = onNext,
+                            enabled = canNext,
                             shape = RoundedCornerShape(50),
                             interactionSource = nextSource,
                             colors = IconButtonDefaults.filledIconButtonColors(containerColor = sideButtonColor, contentColor = sideIconColor),
-                            modifier = Modifier.height(68.dp).weight(nextWeight).smoothSkipOnHold(),
+                            modifier = Modifier.height(68.dp).weight(nextWeight).then(if (canNext) Modifier.smoothSkipOnHold() else Modifier),
                         ) { Icon(painterResource(R.drawable.nm_skip_next), null, modifier = Modifier.size(32.dp)) }
                     }
                 }
@@ -342,9 +426,9 @@ fun FullArtPlayerContent(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RoundFilled(R.drawable.nm_skip_previous, sideButtonColor, sideIconColor, 68.dp, 32.dp, onPrevious)
-                    RoundFilled(playRes, buttonColor, iconColor, 88.dp, 40.dp, onPlayPause)
-                    RoundFilled(R.drawable.nm_skip_next, sideButtonColor, sideIconColor, 68.dp, 32.dp, onNext, holdToSmoothSkip = true)
+                    RoundFilled(R.drawable.nm_skip_previous, sideButtonColor, sideIconColor, 68.dp, 32.dp, onPrevious, enabled = canPrev)
+                    RoundFilled(playRes, buttonColor, iconColor, 88.dp, 40.dp, onPlayPause, isBuffering = isBuffering)
+                    RoundFilled(R.drawable.nm_skip_next, sideButtonColor, sideIconColor, 68.dp, 32.dp, onNext, holdToSmoothSkip = true, enabled = canNext)
                 }
 
                 PlayerButtonShape.APPLE -> Row(
@@ -352,9 +436,9 @@ fun FullArtPlayerContent(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BareButton(R.drawable.nm_skip_previous, appleTint(textColor, appleButtonColor), 44.dp, 72.dp, onPrevious)
-                    BareButton(playRes, appleTint(textColor, appleButtonColor), 64.dp, 96.dp, onPlayPause)
-                    BareButton(R.drawable.nm_skip_next, appleTint(textColor, appleButtonColor), 44.dp, 72.dp, onNext, holdToSmoothSkip = true)
+                    BareButton(R.drawable.nm_skip_previous, appleTint(textColor, appleButtonColor), 44.dp, 72.dp, onPrevious, enabled = canPrev)
+                    BareButton(playRes, appleTint(textColor, appleButtonColor), 64.dp, 96.dp, onPlayPause, isBuffering = isBuffering)
+                    BareButton(R.drawable.nm_skip_next, appleTint(textColor, appleButtonColor), 44.dp, 72.dp, onNext, holdToSmoothSkip = true, enabled = canNext)
                 }
             }
 
@@ -368,10 +452,11 @@ fun FullArtPlayerContent(
                     R.drawable.bedtime,
                     if (sleepTimerActive) MaterialTheme.colorScheme.primary else textColor,
                     if (sleepTimerActive) 1f else 0.8f,
-                    onSleepTimer,
+                    enabled = !isListenTogetherGuest,
+                    onClick = onSleepTimer,
                 )
-                SmallIcon(R.drawable.lyrics, textColor, 0.8f, onLyrics)
-                SmallIcon(R.drawable.queue_music, textColor, 0.8f, onQueue)
+                SmallIcon(R.drawable.lyrics, textColor, 0.8f, onClick = onLyrics)
+                SmallIcon(R.drawable.queue_music, textColor, 0.8f, onClick = onQueue)
             }
             }
             }

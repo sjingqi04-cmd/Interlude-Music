@@ -50,7 +50,6 @@ fun BoxScope.HideOnScrollFAB(
     lazyListState: LazyListState,
     @DrawableRes icon: Int = R.drawable.shuffle,
     onClick: () -> Unit = {},
-    onRecognitionClick: (() -> Unit)? = null,
     onLocateClick: (() -> Unit)? = null,
     locateVisible: Boolean = false,
     locateOnly: Boolean = false,
@@ -78,21 +77,6 @@ fun BoxScope.HideOnScrollFAB(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(16.dp)
         ) {
-            if (onRecognitionClick != null) {
-                SmallFloatingActionButton(
-                    onClick = onRecognitionClick,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.mic),
-                        contentDescription = stringResource(R.string.recognize_music),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
             if (onLocateClick != null && locateVisible) {
                 SmallFloatingActionButton(
                     onClick = onLocateClick,

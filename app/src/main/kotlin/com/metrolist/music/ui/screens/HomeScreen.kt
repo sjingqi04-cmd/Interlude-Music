@@ -139,8 +139,6 @@ import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.AlbumGridItem
 import com.metrolist.music.ui.component.ArtistGridItem
 import com.metrolist.music.ui.component.ChipsRow
-
-import com.metrolist.music.ui.component.HideOnScrollFAB
 import com.metrolist.music.ui.component.LocalBottomSheetPageState
 import com.metrolist.music.ui.component.LocalMenuState
 import com.metrolist.music.ui.component.NavigationTitle
@@ -185,6 +183,8 @@ sealed class HomeSection(
     data object SpeedDial : HomeSection("speed_dial", 100)
 
     data object QuickPicks : HomeSection("quick_picks", 90)
+
+    data object RecommendedFavorites : HomeSection("recommended_favorites", 85)
 
     data object DailyDiscover : HomeSection("daily_discover", 80)
 
@@ -761,6 +761,7 @@ fun HomeScreen(
     // Every song appears in only one section; HomeViewModel.homeFeed decides which section keeps it.
     val homeFeed by viewModel.homeFeed.collectAsStateWithLifecycle()
     val quickPicks = homeFeed.quickPicks
+    val recommendedFavorites = homeFeed.recommendedFavorites
     val forgottenFavorites = homeFeed.forgottenFavorites
     val timeCapsule = homeFeed.timeCapsule
     val newReleases = homeFeed.newReleases
@@ -791,6 +792,7 @@ fun HomeScreen(
     val pullRefreshState = rememberPullToRefreshState()
 
     val quickPicksLazyGridState = rememberLazyGridState()
+    val recommendedFavoritesLazyGridState = rememberLazyGridState()
     val forgottenFavoritesLazyGridState = rememberLazyGridState()
     val timeCapsuleLazyGridState = rememberLazyGridState()
 
@@ -1136,6 +1138,7 @@ fun HomeScreen(
             selectedChip,
             speedDialItems,
             quickPicks,
+            recommendedFavorites,
             dailyDiscover,
             keepListening,
             accountPlaylists,
@@ -1153,6 +1156,7 @@ fun HomeScreen(
 
             if (!chipActive && speedDialItems.isNotEmpty()) list.add(HomeSection.SpeedDial)
             if (!chipActive && quickPicks?.isNotEmpty() == true) list.add(HomeSection.QuickPicks)
+            if (!chipActive && recommendedFavorites?.isNotEmpty() == true) list.add(HomeSection.RecommendedFavorites)
             if (!chipActive && communityPlaylists?.isNotEmpty() == true) list.add(HomeSection.FromTheCommunity)
             if (!chipActive && dailyDiscover?.isNotEmpty() == true) list.add(HomeSection.DailyDiscover)
             if (!chipActive && keepListening?.isNotEmpty() == true) list.add(HomeSection.KeepListening)
@@ -1189,6 +1193,7 @@ fun HomeScreen(
                         when (section) {
                             HomeSection.SpeedDial,
                             HomeSection.QuickPicks,
+                            HomeSection.RecommendedFavorites,
                             HomeSection.DailyDiscover,
                             -> 500
 
@@ -1213,6 +1218,7 @@ fun HomeScreen(
                             // Range: [500-200, 500+400] = [300, 900]
                             HomeSection.SpeedDial,
                             HomeSection.QuickPicks,
+                            HomeSection.RecommendedFavorites,
                             HomeSection.DailyDiscover,
                             -> sectionRandom.nextInt(-200, 400)
 
@@ -1237,6 +1243,7 @@ fun HomeScreen(
                     mapOf(
                         HomeSection.SpeedDial to 100,
                         HomeSection.QuickPicks to 90,
+                        HomeSection.RecommendedFavorites to 85,
                         HomeSection.FromTheCommunity to 80,
                         HomeSection.DailyDiscover to 70,
                         HomeSection.KeepListening to 60,
@@ -1260,6 +1267,10 @@ fun HomeScreen(
 
     LaunchedEffect(quickPicks) {
         quickPicksLazyGridState.scrollToItem(0)
+    }
+
+    LaunchedEffect(recommendedFavorites) {
+        recommendedFavoritesLazyGridState.scrollToItem(0)
     }
 
     LaunchedEffect(forgottenFavorites) {
@@ -1295,6 +1306,15 @@ fun HomeScreen(
                 remember(quickPicksLazyGridState) {
                     SnapLayoutInfoProvider(
                         lazyGridState = quickPicksLazyGridState,
+                        positionInLayout = { layoutSize, itemSize ->
+                            (layoutSize * horizontalLazyGridItemWidthFactor / 2f - itemSize / 2f)
+                        },
+                    )
+                }
+            val recommendedFavoritesSnapLayoutInfoProvider =
+                remember(recommendedFavoritesLazyGridState) {
+                    SnapLayoutInfoProvider(
+                        lazyGridState = recommendedFavoritesLazyGridState,
                         positionInLayout = { layoutSize, itemSize ->
                             (layoutSize * horizontalLazyGridItemWidthFactor / 2f - itemSize / 2f)
                         },
@@ -1344,12 +1364,12 @@ fun HomeScreen(
                                         .only(WindowInsetsSides.Horizontal)
                                         .asPaddingValues(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             ) {
                                 items(5) {
                                     TextPlaceholder(
-                                        height = 30.dp,
-                                        shape = RoundedCornerShape(16.dp),
+                                        height = 32.dp,
+                                        shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.width(72.dp),
                                     )
                                 }
@@ -1821,6 +1841,104 @@ fun HomeScreen(
                                                                         onDismiss = menuState::dismiss,
                                                                     )
                                                                 }
+                                                            },
+                                                        ),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HomeSection.RecommendedFavorites -> {
+                            recommendedFavorites?.takeIf { it.isNotEmpty() }?.let { recSongs ->
+                                item(key = "recommended_favorites_title") {
+                                    val recTitle = stringResource(R.string.recommended_favorites)
+                                    NavigationTitle(
+                                        title = recTitle,
+                                        onPlayAllClick =
+                                            if (!isListenTogetherGuest) {
+                                                {
+                                                    playerConnection.playQueue(
+                                                        ListQueue(
+                                                            title = recTitle,
+                                                            items = recSongs.distinctBy { it.id }.map { it.toMediaItem() },
+                                                        ),
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                    )
+                                }
+
+                                item(key = "recommended_favorites_list") {
+                                    val rows = min(4, recSongs.size.coerceAtLeast(1))
+                                    LazyHorizontalGrid(
+                                        state = recommendedFavoritesLazyGridState,
+                                        rows = GridCells.Fixed(rows),
+                                        flingBehavior = rememberSnapFlingBehavior(recommendedFavoritesSnapLayoutInfoProvider),
+                                        contentPadding =
+                                            WindowInsets.systemBars
+                                                .only(WindowInsetsSides.Horizontal)
+                                                .asPaddingValues(),
+                                        modifier =
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .height(ListItemHeight * rows),
+                                    ) {
+                                        items(
+                                            items = recSongs.distinctBy { it.id },
+                                            key = { "home_recommended_fav_${it.id}" },
+                                        ) { item ->
+                                            val showSongMenu = {
+                                                menuState.show {
+                                                    YouTubeSongMenu(
+                                                        song = item,
+                                                        onDismiss = menuState::dismiss,
+                                                    )
+                                                }
+                                            }
+                                            YouTubeListItem(
+                                                item = item,
+                                                isActive = item.id == mediaMetadata?.id,
+                                                isPlaying = isPlaying,
+                                                trailingContent = {
+                                                    IconButton(onClick = showSongMenu) {
+                                                        Icon(
+                                                            painter = painterResource(R.drawable.more_vert),
+                                                            contentDescription = null,
+                                                        )
+                                                    }
+                                                },
+                                                modifier =
+                                                    Modifier
+                                                        .width(horizontalLazyGridItemWidth)
+                                                        .combinedClickable(
+                                                            onClick = {
+                                                                if (!isListenTogetherGuest) {
+                                                                    if (item.id == mediaMetadata?.id) {
+                                                                        playerConnection.togglePlayPause()
+                                                                    } else {
+                                                                        playerConnection.playQueue(
+                                                                            if (autoRadioQueue) {
+                                                                                YouTubeQueue(
+                                                                                    item.endpoint ?: WatchEndpoint(videoId = item.id),
+                                                                                    item.toMediaMetadata(),
+                                                                                )
+                                                                            } else {
+                                                                                ListQueue(
+                                                                                    title = item.title,
+                                                                                    items = listOf(item.toMediaItem()),
+                                                                                )
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                }
+                                                            },
+                                                            onLongClick = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                showSongMenu()
                                                             },
                                                         ),
                                             )
@@ -2606,87 +2724,6 @@ fun HomeScreen(
 
                 // Only show shimmer during initial loading, not for pagination
             }
-
-            HideOnScrollFAB(
-                visible = allLocalItems.isNotEmpty() || allYtItems.isNotEmpty(),
-                lazyListState = lazylistState,
-                icon = R.drawable.shuffle,
-                onClick = {
-                    if (!isListenTogetherGuest) {
-                        val local =
-                            when {
-                                allLocalItems.isNotEmpty() && allYtItems.isNotEmpty() -> Random.nextFloat() < 0.5
-                                allLocalItems.isNotEmpty() -> true
-                                else -> false
-                            }
-                        scope.launch(Dispatchers.Main) {
-                            if (local) {
-                                when (val luckyItem = allLocalItems.random()) {
-                                    is Song -> {
-                                        playerConnection.playQueue(YouTubeQueue.radio(luckyItem.toMediaMetadata()))
-                                    }
-
-                                    is Album -> {
-                                        val albumWithSongs =
-                                            withContext(Dispatchers.IO) {
-                                                database.albumWithSongs(luckyItem.id).first()
-                                            }
-                                        albumWithSongs?.let {
-                                            playerConnection.playQueue(LocalAlbumRadio(it))
-                                        }
-                                    }
-
-                                    is Artist -> {}
-
-                                    is Playlist -> {}
-                                }
-                            } else {
-                                when (val luckyItem = allYtItems.random()) {
-                                    is SongItem -> {
-                                        playerConnection.playQueue(YouTubeQueue.radio(luckyItem.toMediaMetadata()))
-                                    }
-
-                                    is AlbumItem -> {
-                                        playerConnection.playQueue(YouTubeAlbumRadio(luckyItem.playlistId))
-                                    }
-
-                                    is ArtistItem -> {
-                                        luckyItem.radioEndpoint?.let {
-                                            playerConnection.playQueue(YouTubeQueue(it))
-                                        }
-                                    }
-
-                                    is PlaylistItem -> {
-                                        luckyItem.playEndpoint?.let {
-                                            playerConnection.playQueue(YouTubeQueue(it))
-                                        }
-                                    }
-
-                                    is PodcastItem -> {
-                                        luckyItem.playEndpoint?.let {
-                                            playerConnection.playQueue(YouTubeQueue(it))
-                                        }
-                                    }
-
-                                    is EpisodeItem -> {
-                                        playerConnection.playQueue(
-                                            ListQueue(
-                                                title = luckyItem.title,
-                                                items = listOf(luckyItem.toMediaMetadata().toMediaItem()),
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                onRecognitionClick = {
-                    navController.navigate("recognition")
-                },
-                onLongPress = { viewModel.refreshWithoutCurrentPicks() },
-                onDoubleTap = { viewModel.restoreHiddenPicks() },
-            )
         }
         // homeLoadingOverlay
         val homeInitialLoadDone = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }

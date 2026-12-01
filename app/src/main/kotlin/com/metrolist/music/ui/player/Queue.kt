@@ -117,9 +117,9 @@ import com.metrolist.music.constants.QueueEditLockKey
 import com.metrolist.music.constants.UseNewPlayerDesignKey
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalSyncUtils
+import com.metrolist.music.extensions.cyclePlaybackMode
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.move
-import com.metrolist.music.extensions.toggleRepeatMode
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.ui.component.ActionPromptDialog
@@ -242,19 +242,8 @@ fun Queue(
 
     val coroutineScope = rememberCoroutineScope()
     var showSleepTimerDialog by remember { mutableStateOf(false) }
-    val sleepTimerDefault by rememberPreference(SleepTimerDefaultKey, 30f)
-    var sleepTimerValue by remember { mutableFloatStateOf(sleepTimerDefault) }
-    val isAtDefault by remember {
-        derivedStateOf { sleepTimerValue.roundToInt() == sleepTimerDefault.roundToInt() }
-    }
-    LaunchedEffect(sleepTimerDefault) { sleepTimerValue = sleepTimerDefault }
-    val sleepTimerStopAfterCurrentSong by rememberPreference(SleepTimerStopAfterCurrentSongKey, false)
-    val sleepTimerFadeOut by rememberPreference(SleepTimerFadeOutKey, false)
     // Driven by SleepTimer.setActive() through a volatile flag -> exact state.
     val sleepTimerEnabled by playerConnection.service.sleepTimerActive.collectAsStateWithLifecycle()
-    // Dialog-local copy: OK flips it immediately, then it re-syncs from the flow.
-    var dialogTimerOn by remember { mutableStateOf(sleepTimerEnabled) }
-    LaunchedEffect(sleepTimerEnabled) { dialogTimerOn = sleepTimerEnabled }
     var sleepTimerTimeLeft by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(sleepTimerEnabled) {
@@ -342,21 +331,6 @@ fun Queue(
                     )
 
                     val shuffleModeEnabled by playerConnection.shuffleModeEnabled.collectAsStateWithLifecycle()
-                    PlayerQueueButton(
-                        icon = R.drawable.shuffle,
-                        onClick = {
-                            playerConnection.player.shuffleModeEnabled = !shuffleModeEnabled
-                        },
-                        isActive = shuffleModeEnabled,
-                        enabled = !isListenTogetherGuest,
-                        shape = middleShape,
-                        modifier = Modifier.size(buttonSize),
-                        textButtonColor = textButtonColor,
-                        iconButtonColor = iconButtonColor,
-                        iconSize = iconSize,
-                        textBackgroundColor = TextBackgroundColor,
-                        playerBackground = playerBackground,
-                    )
 
                     PlayerQueueButton(
                         icon = R.drawable.lyrics,
@@ -392,17 +366,13 @@ fun Queue(
                         playerBackground = playerBackground,
                     )
 
+                    // 合并随机播放、列表循环、单曲循环与顺序播放为统一的“播放模式”四态切换按钮
                     PlayerQueueButton(
-                        icon =
-                            when (repeatMode) {
-                                Player.REPEAT_MODE_ALL -> R.drawable.repeat
-                                Player.REPEAT_MODE_ONE -> R.drawable.repeat_one
-                                else -> R.drawable.repeat
-                            },
+                        icon = playbackModeIconRes(repeatMode, shuffleModeEnabled),
                         onClick = {
-                            playerConnection.player.toggleRepeatMode()
+                            playerConnection.player.cyclePlaybackMode()
                         },
-                        isActive = repeatMode != Player.REPEAT_MODE_OFF,
+                        isActive = shuffleModeEnabled || repeatMode != Player.REPEAT_MODE_OFF,
                         enabled = !isListenTogetherGuest,
                         shape = repeatShape,
                         modifier = Modifier.size(buttonSize),
@@ -572,179 +542,11 @@ fun Queue(
             }
 
             if (showSleepTimerDialog) {
-                ActionPromptDialog(
-                    titleBar = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.sleep_timer),
-                                overflow = TextOverflow.Ellipsis,
-                                maxLines = 1,
-                                style = MaterialTheme.typography.headlineSmall,
-                            )
-                        }
-                    },
+                SleepTimerDialog(
                     onDismiss = { showSleepTimerDialog = false },
-                    onConfirm = {
-                        val minutes = sleepTimerValue.roundToInt().coerceIn(1, 600)
-                        val started = runCatching {
-                            playerConnection.service.sleepTimer?.start(
-                                minute = minutes,
-                                stopAfterCurrentSong = sleepTimerStopAfterCurrentSong,
-                                fadeOut = sleepTimerFadeOut,
-                            )
-                        }.isSuccess
-                        // Flip to "running" here as well so it shows before the
-                        // flow round-trips through the service.
-                        if (started) dialogTimerOn = true
-                    },
-                    onCancel = {
-                        showSleepTimerDialog = false
-                    },
-                    onReset = {
-                        sleepTimerValue = sleepTimerDefault
-                    },
-                    content = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text =
-                                    pluralStringResource(
-                                        R.plurals.minute,
-                                        sleepTimerValue.roundToInt(),
-                                        sleepTimerValue.roundToInt(),
-                                    ),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-
-                            Spacer(Modifier.height(16.dp))
-
-                            Slider(
-                                value = sleepTimerValue.coerceIn(5f, 120f),
-                                onValueChange = { sleepTimerValue = it },
-                                valueRange = 5f..120f,
-                                steps = (120 - 5) / 5 - 1,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            Spacer(Modifier.height(8.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (isAtDefault) {
-                                    Button(
-                                        onClick = {
-                                            coroutineScope.launch {
-                                                context.safeDataStoreEdit { settings ->
-                                                    settings[SleepTimerDefaultKey] = sleepTimerValue
-                                                }
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                String.format(sleepTimerDefaultSetTemplate, sleepTimerValue.roundToInt()),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                                        ),
-                                    ) {
-                                        Text(
-                                            stringResource(R.string.set_as_default),
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 2,
-                                        )
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = {
-                                            coroutineScope.launch {
-                                                context.safeDataStoreEdit { settings ->
-                                                    settings[SleepTimerDefaultKey] = sleepTimerValue
-                                                }
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                String.format(sleepTimerDefaultSetTemplate, sleepTimerValue.roundToInt()),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text(
-                                            stringResource(R.string.set_as_default),
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 2,
-                                        )
-                                    }
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        showSleepTimerDialog = false
-                                        playerConnection.service.sleepTimer?.start(
-                                            minute = -1,
-                                        )
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(
-                                        stringResource(R.string.end_of_song),
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                    )
-                                }
-                            }
-
-                            // Clear on/off status at a glance: running -> highlighted filled
-                            // button; off -> dimmed, disabled outline button.
-                            Text(
-                                text = if (dialogTimerOn) {
-                                    stringResource(
-                                        R.string.sleep_timer_running,
-                                        makeTimeString(sleepTimerTimeLeft.coerceAtLeast(0L)),
-                                    )
-                                } else {
-                                    stringResource(R.string.sleep_timer_not_running)
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (dialogTimerOn) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            if (dialogTimerOn) {
-                                Button(
-                                    onClick = {
-                                        playerConnection.service.sleepTimer?.clear()
-                                        dialogTimerOn = false
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    ),
-                                ) {
-                                    Text(stringResource(R.string.sleep_timer_off))
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = {},
-                                    enabled = false,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(stringResource(R.string.sleep_timer_off))
-                                }
-                            }
-                        }
-                    },
+                    playerConnection = playerConnection,
+                    sleepTimerEnabled = sleepTimerEnabled,
+                    sleepTimerTimeLeft = sleepTimerTimeLeft,
                 )
             }
         
@@ -1150,15 +952,22 @@ fun Queue(
             if (blurArtworkUrl != null || pureBlack) {
                 Color.Black
             } else {
-                MaterialTheme.colorScheme.secondaryContainer
+                MaterialTheme.colorScheme.surfaceContainer
             }
         val bottomBarTintAlpha =
             when {
-                blurArtworkUrl != null -> 0.35f
-                pureBlack -> 0.85f
-                else -> 0.6f
+                blurArtworkUrl != null -> 0.45f
+                pureBlack -> 0.88f
+                else -> 0.92f
+            }
+        val barForegroundColor =
+            if (blurArtworkUrl != null || pureBlack) {
+                Color.White
+            } else {
+                MaterialTheme.colorScheme.onSurface
             }
 
+        androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides barForegroundColor) {
         Column(
             modifier =
                 Modifier
@@ -1323,9 +1132,11 @@ fun Queue(
                 HorizontalDivider()
             }
         }
+        }
 
         val shuffleModeEnabled by playerConnection.shuffleModeEnabled.collectAsStateWithLifecycle()
 
+        androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides barForegroundColor) {
         Box(
             modifier =
                 Modifier
@@ -1346,56 +1157,40 @@ fun Queue(
                             .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
                     ).padding(12.dp),
         ) {
-            IconButton(
-                enabled = !isListenTogetherGuest,
-                modifier = Modifier.align(Alignment.CenterStart),
-                onClick = {
-                    coroutineScope
-                        .launch {
-                            lazyListState.animateScrollToItem(
-                                if (playerConnection.player.shuffleModeEnabled) playerConnection.player.currentMediaItemIndex else 0,
-                            )
-                        }.invokeOnCompletion {
-                            playerConnection.player.shuffleModeEnabled =
-                                !playerConnection.player.shuffleModeEnabled
-                        }
-                },
-            ) {
-                val baseAlpha = if (shuffleModeEnabled) 1f else 0.5f
-                val finalAlpha = if (!isListenTogetherGuest) baseAlpha else 0.3f
-                Icon(
-                    painter = painterResource(R.drawable.shuffle),
-                    contentDescription = null,
-                    modifier = Modifier.alpha(finalAlpha),
-                )
-            }
-
             Icon(
                 painter = painterResource(R.drawable.expand_more),
                 contentDescription = null,
                 modifier = Modifier.align(Alignment.Center),
             )
 
+            // 展开队列底栏同步统一四态播放模式，不再拆开单独的随机播放与循环切换按钮
             IconButton(
                 enabled = !isListenTogetherGuest,
                 modifier = Modifier.align(Alignment.CenterEnd),
-                onClick = playerConnection.player::toggleRepeatMode,
+                onClick = {
+                    val wasShuffle = playerConnection.player.shuffleModeEnabled
+                    playerConnection.player.cyclePlaybackMode()
+                    if (!wasShuffle && playerConnection.player.shuffleModeEnabled) {
+                        coroutineScope.launch {
+                            lazyListState.animateScrollToItem(playerConnection.player.currentMediaItemIndex)
+                        }
+                    }
+                },
             ) {
-                val baseAlpha = if (repeatMode == Player.REPEAT_MODE_OFF) 0.5f else 1f
+                val baseAlpha =
+                    if (!shuffleModeEnabled && repeatMode == Player.REPEAT_MODE_OFF) {
+                        0.5f
+                    } else {
+                        1f
+                    }
                 val finalAlpha = if (!isListenTogetherGuest) baseAlpha else 0.3f
                 Icon(
-                    painter =
-                        painterResource(
-                            when (repeatMode) {
-                                Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL -> R.drawable.repeat
-                                Player.REPEAT_MODE_ONE -> R.drawable.repeat_one
-                                else -> throw IllegalStateException()
-                            },
-                        ),
+                    painter = painterResource(playbackModeIconRes(repeatMode, shuffleModeEnabled)),
                     contentDescription = null,
                     modifier = Modifier.alpha(finalAlpha),
                 )
             }
+        }
         }
 
         SnackbarHost(
@@ -1412,6 +1207,16 @@ fun Queue(
         )
     }
 }
+
+private fun playbackModeIconRes(
+    repeatMode: Int,
+    shuffleEnabled: Boolean,
+): Int =
+    when {
+        shuffleEnabled -> R.drawable.shuffle
+        repeatMode == Player.REPEAT_MODE_ONE -> R.drawable.repeat_one
+        else -> R.drawable.repeat
+    }
 
 @Composable
 private fun PlayerQueueButton(

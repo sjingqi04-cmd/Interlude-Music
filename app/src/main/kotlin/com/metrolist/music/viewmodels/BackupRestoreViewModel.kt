@@ -442,7 +442,7 @@ class BackupRestoreViewModel @Inject constructor(
             val sapisidHash = sha1("$currentTime $sapisid $origin")
             val authHeader = "SAPISIDHASH ${currentTime}_$sapisidHash"
 
-            val client = OkHttpClient()
+            val client = com.metrolist.music.utils.SharedHttpClient.streamClient()
             val requestBody = """{"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20240101.01.00"}}}"""
                 .toRequestBody("application/json".toMediaType())
 
@@ -458,7 +458,7 @@ class BackupRestoreViewModel @Inject constructor(
                 .build()
 
             val response = client.newCall(request).execute()
-            val responseBody = response.body?.string() ?: return@runCatching null
+            val responseBody = response.body.string()
 
             // Parse the JSON response
             val json = Json { ignoreUnknownKeys = true }

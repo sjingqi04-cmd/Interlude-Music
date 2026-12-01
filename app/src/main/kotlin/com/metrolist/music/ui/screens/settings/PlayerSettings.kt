@@ -367,8 +367,8 @@ fun PlayerSettings(
                 run {
                     add(Material3SettingsItem(
                         icon = painterResource(R.drawable.gradient),
-                        title = { Text("Smooth skip (beta)") },
-                        description = { Text("Hold the next button for 1.5 seconds to fade into the next song instead of cutting, matching their tempo") },
+                        title = { Text(stringResource(R.string.smooth_skip_beta_title)) },
+                        description = { Text(stringResource(R.string.smooth_skip_beta_desc)) },
                         trailingContent = {
                             Switch(
                                 checked = automixEnabled,

@@ -24,6 +24,13 @@ import kotlinx.coroutines.withContext
 class LyricsViewModel @Inject constructor() : ViewModel() {
     companion object {
         private val timestampRegex = Regex("\\[\\d{1,2}:\\d{2}")
+
+        private fun isPureLatinLine(text: String): Boolean {
+            for (ch in text) {
+                if (ch.code > 0x024F && ch !in '\u2000'..'\u206F') return false
+            }
+            return true
+        }
     }
 
     private var processJob: kotlinx.coroutines.Job? = null
@@ -72,12 +79,22 @@ class LyricsViewModel @Inject constructor() : ViewModel() {
                     val songLanguage =
                         if (romanizeCyrillicByLine) null
                         else LyricsUtils.detectLanguage(lyrics, enabledLanguages)
+                    val lineCache = HashMap<String, String?>(processedLines.size)
                     processedLines.forEach { entry ->
                         if (entry == LyricsEntry.HEAD_LYRICS_ENTRY) return@forEach
-                        val language =
-                            if (romanizeCyrillicByLine) LyricsUtils.detectLanguage(entry.text, enabledLanguages)
-                            else songLanguage
-                        entry.romanizedTextFlow.value = LyricsUtils.romanizeLine(entry.text, language)
+                        val raw = entry.text
+                        if (raw.isBlank() || isPureLatinLine(raw)) return@forEach
+                        val romanized =
+                            lineCache.getOrPut(raw) {
+                                val language =
+                                    if (romanizeCyrillicByLine) {
+                                        LyricsUtils.detectLanguage(raw, enabledLanguages)
+                                    } else {
+                                        songLanguage
+                                    }
+                                LyricsUtils.romanizeLine(raw, language)
+                            }
+                        entry.romanizedTextFlow.value = romanized
                     }
                 }
             }

@@ -72,6 +72,11 @@ import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.PI
 
+private val WORD_SPLIT_REGEX = Regex("\\s+")
+private val LYRIC_GLOW_BOLD_TYPEFACE: android.graphics.Typeface by lazy {
+    android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+}
+
 private data class HyphenGroupWord(
     val pos: Int,
     val size: Int,
@@ -234,26 +239,28 @@ internal fun LyricsLine(
                     )
                 )
 
-                val effectiveWords = if (item.words?.isNotEmpty() == true) {
-                    item.words
-                } else if (mainText != null) {
-                    remember(mainText, item.time) {
-                        val words = mainText.split(Regex("\\s+")).filter { it.isNotBlank() }
-                        val wordDurationSec = 0.18
-                        val wordStaggerSec = 0.03
-                        val startTimeSec = item.time / 1000.0
-                        words.mapIndexed { idx, wordText ->
-                            WordTimestamp(
-                                text = wordText,
-                                startTime = startTimeSec + (idx * wordStaggerSec),
-                                endTime = startTimeSec + (idx * wordStaggerSec) + wordDurationSec,
-                                hasTrailingSpace = idx < words.size - 1
-                            )
-                        }
-                    }
-                } else null
+                val realWords = item.words?.takeIf { it.isNotEmpty() }
+                val hasRealWords = realWords != null
+                val shouldUseWordLevel =
+                    isSynced &&
+                        mainText != null &&
+                        (isActiveLine || (hasRealWords && abs(index - displayedCurrentLineIndex) <= 1))
 
-                if (isSynced && effectiveWords != null && (isActiveLine || abs(index - displayedCurrentLineIndex) <= 3) && mainText != null) {
+                if (shouldUseWordLevel) {
+                    val effectiveWords = realWords ?: remember(mainText, item.time) {
+                            val words = mainText.split(WORD_SPLIT_REGEX).filter { it.isNotBlank() }
+                            val wordDurationSec = 0.18
+                            val wordStaggerSec = 0.03
+                            val startTimeSec = item.time / 1000.0
+                            words.mapIndexed { idx, wordText ->
+                                WordTimestamp(
+                                    text = wordText,
+                                    startTime = startTimeSec + (idx * wordStaggerSec),
+                                    endTime = startTimeSec + (idx * wordStaggerSec) + wordDurationSec,
+                                    hasTrailingSpace = idx < words.size - 1
+                                )
+                            }
+                        }
                     WordLevelLyrics(
                         mainText = mainText,
                         words = effectiveWords,
@@ -763,7 +770,7 @@ private fun WordLevelLyrics(
                                     glowPaint.maskFilter = BlurMaskFilter(baseGlowRadius, BlurMaskFilter.Blur.NORMAL)
                                     glowPaint.color = expressiveAccent.copy(alpha = glowAlpha).toArgb()
                                     glowPaint.textSize = lyricStyle.fontSize.toPx()
-                                    glowPaint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                                    glowPaint.typeface = LYRIC_GLOW_BOLD_TYPEFACE
                                     canvas.nativeCanvas.drawText(letterLayouts[i].layoutInput.text.text, 0f, letterLayouts[i].firstBaseline, glowPaint)
                                 }
                             }

@@ -71,7 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.palette.graphics.Palette
-import coil3.ImageLoader
+import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
@@ -90,8 +90,11 @@ internal fun LyricsTranslationHeader(
     status: LyricsTranslationHelper.TranslationStatus,
     modifier: Modifier = Modifier
 ) {
+    // 翻译成功后译文直接渲染在歌词下方，不再显示悬空"歌词已翻译"提示条；仅在翻译中或出错时提示
     AnimatedVisibility(
-        visible = status !is LyricsTranslationHelper.TranslationStatus.Idle,
+        visible =
+            status is LyricsTranslationHelper.TranslationStatus.Translating ||
+                status is LyricsTranslationHelper.TranslationStatus.Error,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = modifier
@@ -129,22 +132,6 @@ internal fun LyricsTranslationHeader(
                     )
                 }
             }
-            is LyricsTranslationHelper.TranslationStatus.Success -> {
-                TranslationCard(
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.check),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.ai_lyrics_translated),
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-            }
             else -> {}
         }
     }
@@ -172,11 +159,8 @@ private fun TranslationCard(
 
 @Composable
 internal fun LyricsActionOverlay(
-    isAutoScrollEnabled: Boolean,
-    isSynced: Boolean,
     isSelectionModeActive: Boolean,
     anySelected: Boolean,
-    onSyncClick: () -> Unit,
     onCancelSelection: () -> Unit,
     onShareSelection: () -> Unit,
     modifier: Modifier = Modifier
@@ -185,18 +169,6 @@ internal fun LyricsActionOverlay(
         modifier = modifier.padding(bottom = 16.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
-        AnimatedVisibility(
-            visible = !isAutoScrollEnabled && isSynced && !isSelectionModeActive,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut()
-        ) {
-            FilledTonalButton(onClick = onSyncClick) {
-                Icon(painterResource(R.drawable.sync), stringResource(R.string.auto_scroll), Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.auto_scroll))
-            }
-        }
-        
         AnimatedVisibility(
             visible = isSelectionModeActive,
             enter = slideInVertically { it } + fadeIn(),
@@ -321,7 +293,7 @@ internal fun LyricsColorPickerDialog(
         if (thumbnailUrl != null) {
             withContext(Dispatchers.IO) {
                 try {
-                    val res = ImageLoader(context).execute(ImageRequest.Builder(context).data(thumbnailUrl).allowHardware(false).build())
+                    val res = SingletonImageLoader.get(context).execute(ImageRequest.Builder(context).data(thumbnailUrl).allowHardware(false).build())
                     val bmp = res.image?.toBitmap()
                     if (bmp != null) {
                         val swatches = Palette.from(bmp).generate().swatches.sortedByDescending { it.population }

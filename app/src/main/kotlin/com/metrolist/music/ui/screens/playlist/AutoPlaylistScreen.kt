@@ -330,20 +330,15 @@ fun AutoPlaylistScreen(
         }
 
     LaunchedEffect(Unit) {
-        println("[UPLOAD_DEBUG] AutoPlaylistScreen LaunchedEffect: playlistId=$playlistId, playlistType=$playlistType, ytmSync=$ytmSync")
         if (ytmSync) {
             withContext(Dispatchers.IO) {
                 if (playlistType == PlaylistType.LIKE) {
-                    println("[UPLOAD_DEBUG] AutoPlaylistScreen: Calling syncLikedSongs()")
                     viewModel.syncLikedSongs()
                 }
                 if (playlistType == PlaylistType.UPLOADED) {
-                    println("[UPLOAD_DEBUG] AutoPlaylistScreen: Calling syncUploadedSongs()")
                     viewModel.syncUploadedSongs()
                 }
             }
-        } else {
-            println("[UPLOAD_DEBUG] AutoPlaylistScreen: ytmSync is false, not syncing")
         }
     }
 
@@ -680,7 +675,7 @@ fun AutoPlaylistScreen(
             )
         }
 
-        // Upload FAB for uploaded playlist - positioned above mini player
+        // Upload FAB for uploaded playlist - 若定位按钮同样可见则自动向上错位 72.dp 避免双按钮重叠
         if (playlistType == PlaylistType.UPLOADED) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = state.isScrollingUp(),
@@ -692,7 +687,8 @@ fun AutoPlaylistScreen(
                         .windowInsetsPadding(
                             LocalPlayerAwareWindowInsets.current
                                 .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
-                        ).padding(16.dp),
+                        ).padding(16.dp)
+                        .padding(bottom = if (locateVisible) 72.dp else 0.dp),
             ) {
                 FloatingActionButton(
                     onClick = {

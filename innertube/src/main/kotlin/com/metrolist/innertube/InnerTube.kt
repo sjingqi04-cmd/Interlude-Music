@@ -157,10 +157,16 @@ class InnerTube {
 
             engine {
                 config {
-                    connectionPool(okhttp3.ConnectionPool(10, 5, TimeUnit.MINUTES))
-                    connectTimeout(30, TimeUnit.SECONDS)
-                    readTimeout(60, TimeUnit.SECONDS)
-                    writeTimeout(60, TimeUnit.SECONDS)
+                    connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
+                    dispatcher(
+                        okhttp3.Dispatcher().apply {
+                            maxRequests = 64
+                            maxRequestsPerHost = 16
+                        },
+                    )
+                    connectTimeout(8, TimeUnit.SECONDS)
+                    readTimeout(15, TimeUnit.SECONDS)
+                    writeTimeout(15, TimeUnit.SECONDS)
                     protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
                     retryOnConnectionFailure(true)
                     cache(okhttp3.Cache(File(System.getProperty("java.io.tmpdir"), "http_cache"), 50L * 1024L * 1024L))
@@ -177,9 +183,9 @@ class InnerTube {
             }
 
             install(HttpTimeout) {
-                requestTimeoutMillis = 60_000
-                connectTimeoutMillis = 30_000
-                socketTimeoutMillis = 60_000
+                requestTimeoutMillis = 20_000
+                connectTimeoutMillis = 8_000
+                socketTimeoutMillis = 15_000
             }
 
             defaultRequest {

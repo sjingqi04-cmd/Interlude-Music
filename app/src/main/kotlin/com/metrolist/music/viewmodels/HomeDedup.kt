@@ -6,6 +6,7 @@
 package com.metrolist.music.viewmodels
 
 import com.metrolist.innertube.models.AlbumItem
+import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.innertube.pages.HomePage
 import com.metrolist.music.db.entities.LocalItem
@@ -16,6 +17,7 @@ import com.metrolist.music.models.SimilarRecommendation
 /** The home screen's sections, with every song, album or playlist shown in only one of them. */
 data class HomeFeed(
     val quickPicks: List<Song>? = null,
+    val recommendedFavorites: List<SongItem>? = null,
     val dailyDiscover: List<DailyDiscoverItem>? = null,
     val keepListening: List<LocalItem>? = null,
     val forgottenFavorites: List<Song>? = null,
@@ -37,6 +39,7 @@ data class HomeFeed(
 internal fun dedupeHomeFeed(
     pinnedIds: Set<String>,
     quickPicks: List<Song>?,
+    recommendedFavorites: List<SongItem>? = null,
     dailyDiscover: List<DailyDiscoverItem>?,
     keepListening: List<LocalItem>?,
     forgottenFavorites: List<Song>?,
@@ -52,6 +55,7 @@ internal fun dedupeHomeFeed(
     if (chipActive) {
         return HomeFeed(
             quickPicks = quickPicks,
+            recommendedFavorites = recommendedFavorites,
             dailyDiscover = dailyDiscover,
             keepListening = keepListening,
             forgottenFavorites = forgottenFavorites,
@@ -67,6 +71,7 @@ internal fun dedupeHomeFeed(
     val seen = pinnedIds.toMutableSet()
 
     val quick = quickPicks?.filter { seen.add(it.id) }
+    val recommended = recommendedFavorites?.filter { seen.add(it.id) }
     val daily = dailyDiscover?.filter { seen.add(it.recommendation.id) }
     val keep = keepListening?.filter { seen.add(it.id) }
     val forgotten = forgottenFavorites?.filter { seen.add(it.id) }
@@ -101,6 +106,7 @@ internal fun dedupeHomeFeed(
 
     return HomeFeed(
         quickPicks = quick,
+        recommendedFavorites = recommended,
         dailyDiscover = daily,
         keepListening = keep,
         forgottenFavorites = forgotten,
