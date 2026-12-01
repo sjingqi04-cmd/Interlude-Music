@@ -43,6 +43,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
@@ -51,6 +52,7 @@ import com.metrolist.music.constants.NavigationBarAnimationSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.pow
 
 /**
@@ -139,13 +141,22 @@ fun BottomSheet(
             }
         }
 
-        // main content
+        // main content：当透明度接近 0 时不参与摆放与命中分发，彻底避免隐形队列层吞掉下层按钮点击
         if (!state.isCollapsed) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
                         alpha = ((state.progress - 0.15f) * 4).coerceIn(0f, 1f)
+                    }
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val contentAlpha = ((state.progress - 0.15f) * 4).coerceIn(0f, 1f)
+                        layout(placeable.width, placeable.height) {
+                            if (contentAlpha > 0.01f) {
+                                placeable.place(0, 0)
+                            }
+                        }
                     },
                 content = content
             )
@@ -169,7 +180,7 @@ fun BottomSheet(
             )
         }
 
-        if (state.isCollapsed && !collapsedClickable) {
+        if (state.isCollapsed && !collapsedClickable && state.collapsedBound > 0.dp) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -215,19 +226,25 @@ class BottomSheetState(
     val value by animatable.asState()
 
     val isDismissed by derivedStateOf {
-        value == animatable.lowerBound!!
+        abs(value.value - animatable.lowerBound!!.value) < 0.2f
     }
 
     val isCollapsed by derivedStateOf {
-        value == collapsedBound
+        abs(value.value - collapsedBound.value) < 0.2f
     }
 
     val isExpanded by derivedStateOf {
-        value == animatable.upperBound
+        abs(value.value - animatable.upperBound!!.value) < 0.2f
     }
 
     val progress by derivedStateOf {
-        1f - (animatable.upperBound!! - animatable.value) / (animatable.upperBound!! - collapsedBound)
+        val upper = animatable.upperBound!!
+        val range = upper - collapsedBound
+        if (range <= 0.dp) {
+            0f
+        } else {
+            1f - (upper - animatable.value) / range
+        }
     }
 
     fun collapse(animationSpec: AnimationSpec<Dp>) {

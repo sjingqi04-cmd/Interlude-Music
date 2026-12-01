@@ -107,6 +107,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -1345,6 +1346,15 @@ class MainActivity : FragmentActivity() {
                                             Modifier
                                                 .align(Alignment.BottomCenter)
                                                 .height(bottomInset + navPadding)
+                                                // 播放器完全展开时移除底部导航栏放置，防止任何边界下残留触控拦截
+                                                .layout { measurable, constraints ->
+                                                    val placeable = measurable.measure(constraints)
+                                                    layout(placeable.width, placeable.height) {
+                                                        if (playerBottomSheetState.progress < 0.999f) {
+                                                            placeable.place(0, 0)
+                                                        }
+                                                    }
+                                                }
                                                 // Use graphicsLayer instead of offset to avoid recomposition
                                                 // graphicsLayer runs during draw phase, not composition phase
                                                 .graphicsLayer {

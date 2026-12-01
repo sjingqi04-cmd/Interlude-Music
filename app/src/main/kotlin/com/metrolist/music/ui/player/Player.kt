@@ -742,13 +742,26 @@ fun BottomSheetPlayer(
         }
     }
 
-    val dismissedBound = QueuePeekHeight + WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
+    val hideQueueCollapsedBar = useFullArtTest || useSpotifyStyle
+    // 沉浸式与 FullArt 播放器由自身渲染底部 3 枚功能键，队列折叠态直接收至屏外(0.dp)，杜绝覆盖或拦截底部按键
+    val dismissedBound =
+        if (hideQueueCollapsedBar) {
+            0.dp
+        } else {
+            QueuePeekHeight + WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
+        }
+    val collapsedQueueBound =
+        if (hideQueueCollapsedBar) {
+            0.dp
+        } else {
+            dismissedBound + 1.dp
+        }
 
     val queueSheetState =
         rememberBottomSheetState(
             dismissedBound = dismissedBound,
             expandedBound = state.expandedBound,
-            collapsedBound = dismissedBound + 1.dp,
+            collapsedBound = collapsedQueueBound,
             initialAnchor = 1,
         )
 
