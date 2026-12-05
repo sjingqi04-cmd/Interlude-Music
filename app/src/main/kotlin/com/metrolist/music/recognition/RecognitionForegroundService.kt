@@ -228,17 +228,23 @@ class RecognitionForegroundService : Service() {
             }
         recognitionJob =
             serviceScope.launch {
-                val result =
-                    MusicRecognitionService.recognize(
-                        this@RecognitionForegroundService,
-                        source = source,
-                        projection = projection,
-                    )
-                if (
-                    result is RecognitionStatus.Error &&
-                    MusicRecognitionService.recognitionStatus.value !is RecognitionStatus.Error
-                ) {
-                    renderStatus(result)
+                try {
+                    val result =
+                        MusicRecognitionService.recognize(
+                            this@RecognitionForegroundService,
+                            source = source,
+                            projection = projection,
+                        )
+                    if (
+                        result is RecognitionStatus.Error &&
+                        MusicRecognitionService.recognitionStatus.value !is RecognitionStatus.Error
+                    ) {
+                        renderStatus(result)
+                    }
+                } finally {
+                    // Whatever ended the session (match, error, cancel), the capture must
+                    // stop here. Waiting for onDestroy leaves the system share indicator on.
+                    releaseProjection()
                 }
             }
     }
@@ -304,6 +310,9 @@ class RecognitionForegroundService : Service() {
     fun cancelOverlayRecognition() {
         recognitionJob?.cancel()
         recognitionJob = null
+        // Cancelling must also end the capture session, otherwise the system keeps
+        // reporting that the screen is still being shared.
+        releaseProjection()
         MusicRecognitionService.reset()
         updateNotification(getString(R.string.recognize_music), getString(R.string.tap_to_recognize))
     }
@@ -324,6 +333,7 @@ class RecognitionForegroundService : Service() {
         overlay = null
         recognitionJob?.cancel()
         recognitionJob = null
+        releaseProjection()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -365,6 +375,9 @@ class RecognitionForegroundService : Service() {
     private fun finishWithMessage(message: Int) {
         if (terminalStateHandled) return
         terminalStateHandled = true
+        // The capture session is over: drop the projection now so the system stops
+        // showing "screen is being shared" while the result notification is shown.
+        releaseProjection()
         updateNotification(
             getString(R.string.recognize_music),
             getString(message),
@@ -377,6 +390,9 @@ class RecognitionForegroundService : Service() {
     private fun handleSuccess(result: RecognitionResult) {
         if (terminalStateHandled) return
         terminalStateHandled = true
+        // Capture is finished; release the projection so the system share indicator
+        // goes away even though the service keeps the result notification alive.
+        releaseProjection()
         val pendingIntent = createResultPendingIntent(result)
         updateNotification(
             result.title,

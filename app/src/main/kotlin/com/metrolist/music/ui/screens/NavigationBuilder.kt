@@ -45,6 +45,8 @@ import com.metrolist.music.ui.screens.recognition.RecognitionScreen
 import com.metrolist.music.ui.screens.search.OnlineSearchResult
 import com.metrolist.music.ui.screens.search.SearchScreen
 import com.metrolist.music.ui.screens.settings.AboutScreen
+import com.metrolist.music.ui.screens.settings.AccountSettingsScreen
+import com.metrolist.music.ui.screens.settings.SpeedDialCustomizeScreen
 import com.metrolist.music.ui.screens.settings.SupportScreen
 import com.metrolist.music.ui.screens.settings.AiSettings
 import com.metrolist.music.ui.screens.settings.AndroidAutoSettings
@@ -353,12 +355,37 @@ fun NavGraphBuilder.navigationBuilder(
         YouTubeBrowseScreen(navController)
     }
 
-    composable("settings") {
+    composable(
+        route = "settings",
+        // Fade (not swipe) while moving to/from the account page; null falls back to the default.
+        exitTransition = {
+            if (targetState.destination.route == "settings/account") fadeOut(tween(200)) else null
+        },
+        popEnterTransition = {
+            if (initialState.destination.route == "settings/account") fadeIn(tween(250)) else null
+        },
+    ) {
         SettingsScreen(navController, latestVersionName)
+    }
+
+    composable(
+        route = "settings/account",
+        enterTransition = {
+            if (initialState.destination.route == "settings") fadeIn(tween(250)) else null
+        },
+        popExitTransition = {
+            if (targetState.destination.route == "settings") fadeOut(tween(200)) else null
+        },
+    ) {
+        AccountSettingsScreen(navController)
     }
 
     composable("settings/appearance") {
         AppearanceSettings(navController, snackbarHostState)
+    }
+
+    composable("settings/appearance/speed_dial") {
+        SpeedDialCustomizeScreen(navController)
     }
 
     composable("settings/appearance/theme") {

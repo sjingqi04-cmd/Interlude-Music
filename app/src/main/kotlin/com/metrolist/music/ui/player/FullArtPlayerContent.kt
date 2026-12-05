@@ -16,17 +16,20 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.tween
 import coil3.compose.AsyncImage
 import com.metrolist.music.R
@@ -202,6 +205,8 @@ fun FullArtPlayerContent(
     onQueue: () -> Unit,
     onSleepTimer: () -> Unit = {},
     sleepTimerActive: Boolean = false,
+    onShuffle: () -> Unit = {},
+    onRepeat: () -> Unit = {},
     textColor: Color,
     buttonColor: Color,
     iconColor: Color,
@@ -258,7 +263,16 @@ fun FullArtPlayerContent(
     val blurRadiusPx = with(LocalDensity.current) { 24.dp.toPx() }
     val blurCache = remember { object { var radius = Float.NaN; var effect: RenderEffect? = null } }
 
-    Box(modifier.fillMaxSize()) {
+    // 全屏由点击屏幕空白/背景切换：非全屏时点一下进入，全屏时点一下切回播控界面。
+    // The lyrics overlay sits on top of this box and consumes its own taps, so only
+    // genuinely empty areas reach here.
+    Box(
+        modifier
+            .fillMaxSize()
+            .pointerInput(isFullScreen) {
+                detectTapGestures(onTap = { onFullScreen() })
+            },
+    ) {
         if (showArt) {
             Box(
                 Modifier.fillMaxSize().graphicsLayer {
@@ -289,7 +303,10 @@ fun FullArtPlayerContent(
             )
         }
 
-        overlay()
+        // The lyrics overlay fades out as the queue opens, so it does not sit sharp on top of the blurred queue backdrop.
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = (1f - queueProgress() * 2f).coerceIn(0f, 1f) }) {
+            overlay()
+        }
 
         if (playbackError != null && !showLyrics) {
             Box(
@@ -328,12 +345,13 @@ fun FullArtPlayerContent(
                         PlayerButtonShape.ROUND -> FilledSmall(res, buttonColor, iconColor, enabled = enabled, onClick = click)
                     }
                 }
-                // Like and fullscreen stay side by side so both are reachable at any time.
+                // Like and lyrics stay side by side. Fullscreen is reached by tapping the
+                // artwork instead of a dedicated button.
                 actionButton(favRes, !isListenTogetherGuest, onFavorite)
                 actionButton(
-                    if (isFullScreen) R.drawable.fullscreen_exit else R.drawable.fullscreen,
+                    R.drawable.lyrics,
                     true,
-                    onFullScreen,
+                    onLyrics,
                 )
                 when (buttonShape) {
                     PlayerButtonShape.APPLE -> BareButton(R.drawable.more_horiz, appleTint(textColor, appleButtonColor), 26.dp, 44.dp, onMore)
@@ -455,7 +473,6 @@ fun FullArtPlayerContent(
                     enabled = !isListenTogetherGuest,
                     onClick = onSleepTimer,
                 )
-                SmallIcon(R.drawable.lyrics, textColor, 0.8f, onClick = onLyrics)
                 SmallIcon(R.drawable.queue_music, textColor, 0.8f, onClick = onQueue)
             }
             }

@@ -54,7 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -483,7 +483,8 @@ fun LyricsMenu(
                             },
                             onClick = {
                                 if (hasTranslations) {
-                                    // Remove translations
+                                    // 关闭翻译时同步停用常驻翻译，避免切歌又重新打开
+                                    autoTranslateLyrics = false
                                     lyricsProvider()?.let { lyrics ->
                                         val clearedLyrics = LyricsTranslationHelper.clearTranslations(lyrics)
                                         database.query {
@@ -493,7 +494,8 @@ fun LyricsMenu(
                                         LyricsTranslationHelper.triggerClearTranslations()
                                     }
                                 } else {
-                                    // Trigger translation
+                                    // 点开翻译默认常驻生效，后续切歌自动延续翻译
+                                    autoTranslateLyrics = true
                                     LyricsTranslationHelper.triggerManualTranslation()
                                 }
                             },
@@ -502,9 +504,11 @@ fun LyricsMenu(
                                     checked = hasTranslations,
                                     onCheckedChange = { newCheckedState ->
                                         if (newCheckedState) {
+                                            autoTranslateLyrics = true
                                             // Enable translations – hasActiveTranslations updates when done
                                             LyricsTranslationHelper.triggerManualTranslation()
                                         } else {
+                                            autoTranslateLyrics = false
                                             // Disable translations – triggerClearTranslations resets hasActiveTranslations
                                             lyricsProvider()?.let { lyrics ->
                                                 val clearedLyrics = LyricsTranslationHelper.clearTranslations(lyrics)

@@ -223,9 +223,10 @@ private fun MinimizedOverlayBubble(
                 )
             } else {
                 Icon(
-                    painter = painterResource(if (isListening) R.drawable.mic else R.drawable.expand_less),
+                    painter = painterResource(R.drawable.ic_music_recognition),
                     contentDescription = stringResource(R.string.recognition_overlay_expand),
                     modifier = Modifier.size(26.dp),
+                    tint = if (isListening) contentColor else MaterialTheme.colorScheme.primary,
                 )
             }
         }
@@ -269,10 +270,10 @@ private fun OverlayHeader(host: RecognitionOverlay) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
-            painter = painterResource(R.drawable.drag_handle),
+            painter = painterResource(R.drawable.ic_music_recognition),
             contentDescription = stringResource(R.string.recognition_overlay_move),
             modifier = Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = MaterialTheme.colorScheme.primary,
         )
         Text(
             text = stringResource(R.string.recognize_music),
@@ -377,7 +378,7 @@ private fun ListenButton(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = painterResource(if (isListening) R.drawable.close else R.drawable.mic),
+                painter = painterResource(if (isListening) R.drawable.close else R.drawable.ic_music_recognition),
                 contentDescription = actionDescription,
                 modifier = Modifier.size(28.dp),
                 tint = MaterialTheme.colorScheme.onPrimary,
@@ -439,7 +440,7 @@ private fun RetryMessage(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
-        maxLines = 3,
+        maxLines = 4,
         overflow = TextOverflow.Ellipsis,
     )
     TextButton(onClick = host::identify) {

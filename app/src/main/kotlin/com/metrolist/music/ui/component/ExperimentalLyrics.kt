@@ -196,15 +196,18 @@ fun ExperimentalLyrics(
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
     val translationStatus by LyricsTranslationHelper.status.collectAsStateWithLifecycle()
     val currentLyricsEntity by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue = null)
-    var lastValidLyricsEntity by remember { mutableStateOf<com.metrolist.music.db.entities.LyricsEntity?>(null) }
+    // 随当前曲目 ID 重置缓存歌词实体，防止切歌瞬间沿用上一首歌的翻译状态导致竞态误判
+    var lastValidLyricsEntity by remember(mediaMetadata?.id) {
+        mutableStateOf<com.metrolist.music.db.entities.LyricsEntity?>(null)
+    }
     
-    LaunchedEffect(currentLyricsEntity) {
-        if (currentLyricsEntity != null) {
+    LaunchedEffect(currentLyricsEntity, mediaMetadata?.id) {
+        if (currentLyricsEntity != null && currentLyricsEntity?.id == mediaMetadata?.id) {
             lastValidLyricsEntity = currentLyricsEntity
         }
     }
     
-    val lyricsEntity = remember(currentLyricsEntity, translationStatus) {
+    val lyricsEntity = remember(currentLyricsEntity, translationStatus, lastValidLyricsEntity) {
         if (currentLyricsEntity != null) {
             currentLyricsEntity
         } else if (translationStatus is LyricsTranslationHelper.TranslationStatus.Translating || translationStatus is LyricsTranslationHelper.TranslationStatus.Success) {
@@ -237,6 +240,7 @@ fun ExperimentalLyrics(
     }
 
     val lines by lyricsViewModel.lines.collectAsStateWithLifecycle()
+    val processedLyricsSource by lyricsViewModel.processedLyricsSource.collectAsStateWithLifecycle()
     val mergedLyricsList by lyricsViewModel.mergedLyricsList.collectAsStateWithLifecycle()
 
     LaunchedEffect(lyrics, enabledLanguages, romanizeCyrillicByLine, showIntervalIndicator) {
@@ -254,8 +258,12 @@ fun ExperimentalLyrics(
         }
     }
     
-    LaunchedEffect(lines, lyricsEntity, translateLanguage, translateMode) {
-        if (lines.isNotEmpty() && lyricsEntity != null) {
+    LaunchedEffect(lines, processedLyricsSource, lyricsEntity, translateLanguage, translateMode) {
+        if (
+            lines.isNotEmpty() &&
+            lyricsEntity != null &&
+            processedLyricsSource == lyrics
+        ) {
             LyricsTranslationHelper.loadTranslationsFromDatabase(
                 lyrics = lines,
                 lyricsEntity = lyricsEntity,
@@ -265,35 +273,48 @@ fun ExperimentalLyrics(
         }
     }
 
-    // When "always translate" is on, translate any song that doesn't yet have a
-    // translation for the current language/mode. Cached/DB results are shown by
-    // loadTranslationsFromDatabase above, so this only fires for genuinely new songs.
-    val autoTranslatedSongId = remember { mutableStateOf<String?>(null) }
+    // 常驻“始终翻译歌词”开启时，严格等待当前歌曲的新词行解析完（processedLyricsSource == lyrics 且 ID 匹配）后再触发翻译，
+    // 防止切歌瞬间拿到新 songId 与旧 lines 误占去重位；失败或未完成时会允许重新自动尝试。
+    val autoTranslatedKey = remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(
+        translationStatus,
+    ) {
+        if (translationStatus is LyricsTranslationHelper.TranslationStatus.Error) {
+            autoTranslatedKey.value = null
+        }
+    }
     LaunchedEffect(
         autoTranslateLyrics,
         showLyrics,
         lines,
+        processedLyricsSource,
         lyricsEntity?.id,
+        lyricsEntity?.translatedLyrics,
+        mediaMetadata?.id,
         translateLanguage,
         translateMode,
         aiProvider,
     ) {
-        val entity = lyricsEntity
-        val songId = entity?.id
-        val hasMatchingTranslation = entity != null &&
+        val entity = lyricsEntity ?: return@LaunchedEffect
+        val songId = entity.id
+        val currentId = mediaMetadata?.id ?: currentSong?.id
+        if (currentId != null && songId != currentId) return@LaunchedEffect
+        if (processedLyricsSource != lyrics) return@LaunchedEffect
+
+        val hasMatchingTranslation =
             entity.translatedLyrics.isNotBlank() &&
-            entity.translationLanguage == translateLanguage &&
-            entity.translationMode == translateMode
+                entity.translationLanguage == translateLanguage &&
+                entity.translationMode == translateMode
+        val attemptKey = "${songId}_${lyrics.orEmpty().hashCode()}_${translateLanguage}_${translateMode}"
         if (
             autoTranslateLyrics &&
             showLyrics &&
             lines.isNotEmpty() &&
-            songId != null &&
             !hasMatchingTranslation &&
-            autoTranslatedSongId.value != songId &&
+            autoTranslatedKey.value != attemptKey &&
             (aiProvider == "Free" || (if (aiProvider == "DeepL") deeplApiKey else openRouterApiKey).isNotBlank())
         ) {
-            autoTranslatedSongId.value = songId
+            autoTranslatedKey.value = attemptKey
             LyricsTranslationHelper.translateLyrics(
                 lyrics = lines,
                 targetLanguage = translateLanguage,
@@ -307,7 +328,7 @@ fun ExperimentalLyrics(
                 deeplApiKey = deeplApiKey,
                 deeplFormality = deeplFormality,
                 useStreaming = aiProvider != "Free",
-                songId = currentSong?.id ?: "",
+                songId = currentId ?: songId,
                 database = database,
                 systemPrompt = aiSystemPrompt,
             )

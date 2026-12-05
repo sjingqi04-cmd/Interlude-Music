@@ -8,7 +8,9 @@ package com.metrolist.music.ui.screens.library
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -18,8 +20,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -55,7 +59,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -80,6 +84,7 @@ import com.metrolist.music.constants.ShowTopPlaylistKey
 import com.metrolist.music.constants.YtmSyncKey
 import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.Artist
+import com.metrolist.music.db.entities.LocalItem
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.Song
@@ -96,6 +101,7 @@ import com.metrolist.music.ui.component.CreatePlaylistDialog
 import com.metrolist.music.ui.component.LibrarySearchEmptyPlaceholder
 import com.metrolist.music.ui.component.LibrarySearchHeader
 import com.metrolist.music.ui.component.LocalMenuState
+import com.metrolist.music.ui.component.NavigationTitle
 import com.metrolist.music.ui.component.PlaylistGridItem
 import com.metrolist.music.ui.component.PlaylistListItem
 import com.metrolist.music.ui.component.SongGridItem
@@ -476,6 +482,49 @@ fun LibraryMixScreen(
                     onRefresh = viewModel::refresh,
                 ),
     ) {
+        val playlistsTitle = stringResource(R.string.filter_playlists)
+        val artistsTitle = stringResource(R.string.filter_artists)
+        // Without a search the library is split into Playlists and Artists; searching keeps the mixed result list.
+        val mixSections =
+            if (normalizedQuery.isBlank()) {
+                listOf(
+                    playlistsTitle to filteredItems.filter { it is Playlist },
+                    artistsTitle to filteredItems.filter { it is Artist },
+                ).filter { it.second.isNotEmpty() }
+            } else {
+                listOf<Pair<String?, List<LocalItem>>>(null to filteredItems)
+            }
+
+        val artistsAsRow = normalizedQuery.isBlank()
+        val artistsRow: @Composable (List<LocalItem>) -> Unit = { artists ->
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(items = artists.filterIsInstance<Artist>(), key = { it.id }) { artist ->
+                    ArtistGridItem(
+                        artist = artist,
+                        modifier =
+                            Modifier
+                                .width(GridThumbnailHeight)
+                                .combinedClickable(
+                                    onClick = { navController.navigate("artist/${artist.id}") },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        menuState.show {
+                                            ArtistMenu(
+                                                originalArtist = artist,
+                                                coroutineScope = coroutineScope,
+                                                onDismiss = menuState::dismiss,
+                                            )
+                                        }
+                                    },
+                                ),
+                    )
+                }
+            }
+        }
+
         when (viewType) {
             LibraryViewType.LIST -> {
                 LazyColumn(
@@ -505,8 +554,23 @@ fun LibraryMixScreen(
                         }
                     }
 
+                    mixSections.forEach { (sectionTitle, sectionItems) ->
+                    if (sectionTitle != null) {
+                        item(
+                            key = "section_$sectionTitle",
+                            contentType = CONTENT_TYPE_HEADER,
+                        ) {
+                            NavigationTitle(title = sectionTitle, modifier = Modifier.animateItem())
+                        }
+                    }
+                    val isArtistRow = artistsAsRow && sectionTitle == artistsTitle
+                    if (isArtistRow) {
+                        item(key = "artists_row", contentType = CONTENT_TYPE_HEADER) {
+                            artistsRow(sectionItems)
+                        }
+                    }
                     items(
-                        items = filteredItems,
+                        items = if (isArtistRow) emptyList() else sectionItems,
                         key = { it.id },
                         contentType = { CONTENT_TYPE_PLAYLIST },
                     ) { item ->
@@ -699,6 +763,7 @@ fun LibraryMixScreen(
                             }
                         }
                     }
+                    }
 
                     if (
                         filteredItems.isEmpty() &&
@@ -750,8 +815,28 @@ fun LibraryMixScreen(
                         }
                     }
 
+                    mixSections.forEach { (sectionTitle, sectionItems) ->
+                    if (sectionTitle != null) {
+                        item(
+                            key = "section_$sectionTitle",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = CONTENT_TYPE_HEADER,
+                        ) {
+                            NavigationTitle(title = sectionTitle, modifier = Modifier.animateItem())
+                        }
+                    }
+                    val isArtistRow = artistsAsRow && sectionTitle == artistsTitle
+                    if (isArtistRow) {
+                        item(
+                            key = "artists_row",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = CONTENT_TYPE_HEADER,
+                        ) {
+                            artistsRow(sectionItems)
+                        }
+                    }
                     items(
-                        items = filteredItems,
+                        items = if (isArtistRow) emptyList() else sectionItems,
                         key = { it.id },
                         contentType = { CONTENT_TYPE_PLAYLIST },
                     ) { item ->
@@ -878,6 +963,7 @@ fun LibraryMixScreen(
                                 )
                             }
                         }
+                    }
                     }
 
                     if (

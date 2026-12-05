@@ -3,6 +3,7 @@ package com.metrolist.music.ui.screens.equalizer
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.metrolist.music.eq.EqualizerService
+import com.metrolist.music.eq.data.EQPresets
 import com.metrolist.music.eq.data.EQProfileRepository
 import com.metrolist.music.eq.data.ParametricEQParser
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -66,8 +67,9 @@ class EQViewModel @Inject constructor(
                 equalizerService.disable()
                 eqProfileRepository.setActiveProfile(null)
             } else {
-                // Apply the selected profile
-                val profile = _state.value.profiles.find { it.id == profileId }
+                // Apply the selected profile; built-in presets are not in the saved list.
+                val profile =
+                    _state.value.profiles.find { it.id == profileId } ?: EQPresets.byId(profileId)
                 if (profile != null) {
                     val result = equalizerService.applyProfile(profile)
                     result.onSuccess {

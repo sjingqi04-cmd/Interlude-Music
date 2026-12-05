@@ -26,6 +26,9 @@ import com.metrolist.innertube.pages.HomePage
 import com.metrolist.innertube.utils.completed
 import com.metrolist.innertube.utils.parseCookieString
 import com.metrolist.music.constants.AccountNameKey
+import com.metrolist.music.constants.AudioQuality
+import com.metrolist.music.constants.AudioQualityKey
+import com.metrolist.music.constants.EnableSongCacheKey
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.HideYoutubeShortsKey
@@ -114,9 +117,10 @@ internal fun buildSpeedDialItems(
     keepListening: List<YTItem>,
     quickPicks: List<YTItem>,
     home: List<YTItem>,
+    artistPicks: List<YTItem> = emptyList(),
     limit: Int = SPEED_DIAL_SIZE,
 ): List<YTItem> =
-    (pinned + keepListening + quickPicks + home)
+    (pinned + keepListening + quickPicks + artistPicks + home)
         .distinctBy { it.id }
         .take(limit)
 
@@ -128,7 +132,25 @@ class HomeViewModel @Inject constructor(
     val wrappedManager: WrappedManager,
     private val wrappedAudioService: WrappedAudioService,
     private val networkConnectivity: NetworkConnectivityObserver,
+    private val streamPrebufferCoordinator: com.metrolist.music.playback.StreamPrebufferCoordinator,
 ) : ViewModel() {
+    private fun scheduleIdleHomePreheating(candidates: List<com.metrolist.music.playback.PrebufferCandidate>) {
+        if (candidates.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val qualityRaw = context.dataStore.get(AudioQualityKey, AudioQuality.AUTO.name)
+            val quality =
+                when (qualityRaw) {
+                    "VERY_HIGH" -> AudioQuality.HIGH
+                    else -> AudioQuality.entries.find { it.name == qualityRaw } ?: AudioQuality.AUTO
+                }
+            val cacheEnabled = context.dataStore.get(EnableSongCacheKey, true)
+            streamPrebufferCoordinator.preheatIdleCandidates(
+                candidates = candidates.distinctBy { it.mediaId }.take(3),
+                audioQuality = quality,
+                enableSongCache = cacheEnabled,
+            )
+        }
+    }
     val isRefreshing = MutableStateFlow(false)
     val isLoading = MutableStateFlow(true)
     val isRandomizing = MutableStateFlow(false)
@@ -161,6 +183,9 @@ class HomeViewModel @Inject constructor(
     val allLocalItems = MutableStateFlow<List<LocalItem>>(emptyList())
     val allYtItems = MutableStateFlow<List<YTItem>>(emptyList())
 
+    /** Songs by followed artists, so Speed Dial follows the user's taste instead of falling back to YouTube's generic home feed. */
+    private val artistPicks = MutableStateFlow<List<YTItem>>(emptyList())
+
     val pinnedSpeedDialItems: StateFlow<List<SpeedDialItem>> =
         database.speedDialDao.getAll()
             .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
@@ -174,12 +199,12 @@ class HomeViewModel @Inject constructor(
     /** Every speed dial candidate in priority order; [homeFeed] trims it after removing items shown elsewhere. */
     private val speedDialPool: StateFlow<List<YTItem>> =
         combine(
-            database.speedDialDao.getAll(),
+            combine(database.speedDialDao.getAll(), artistPicks) { pinned, picks -> pinned to picks },
             keepListening,
             quickPicks,
             homePage,
             excludedIds,
-        ) { pinned, keepListening, quick, home, excluded ->
+        ) { (pinned, picks), keepListening, quick, home, excluded ->
             buildSpeedDialItems(
                 pinned = pinned.map { it.toYTItem() },
                 keepListening =
@@ -224,6 +249,7 @@ class HomeViewModel @Inject constructor(
                             thumbnail = song.thumbnailUrl ?: "",
                         )
                     }.filterNot { it.id in excluded },
+                artistPicks = picks.filterNot { it.id in excluded },
                 home = home?.sections.orEmpty().flatMap { it.items }.filterNot { it.id in excluded },
                 limit = Int.MAX_VALUE,
             )
@@ -522,6 +548,14 @@ class HomeViewModel @Inject constructor(
             if (ranked.isNotEmpty()) {
                 recommendedFavorites.value = ranked
                 applyBlocked(blocked)
+                scheduleIdleHomePreheating(
+                    ranked.take(3).map { song ->
+                        com.metrolist.music.playback.PrebufferCandidate(
+                            mediaId = song.id,
+                            isExplicit = song.explicit,
+                        )
+                    },
+                )
             }
         } catch (e: Exception) {
             reportException(e)
@@ -555,9 +589,36 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    /** Songs from the followed artists the user likes most, interleaved so no single artist fills Speed Dial. */
+    private suspend fun getArtistPicks() {
+        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+        val blocked = NotInterested.current(context)
+        val artistScores = TasteProfile.artistScores(database, blocked.artists)
+        val seeds = TasteProfile.pickWeighted(
+            database.bookmarkedArtistEntitiesByNameAsc().filter { it.isYouTubeArtist },
+            6,
+        ) { artistScores[it.id] ?: 0.0 }
+
+        val perArtist = coroutineScope {
+            seeds.map { seed ->
+                async(Dispatchers.IO) {
+                    YouTube.artist(seed.id).getOrNull()?.sections.orEmpty()
+                        .flatMap { it.items }
+                        .filterIsInstance<SongItem>()
+                        .filter { (!hideExplicit || !it.explicit) && (!hideVideoSongs || !it.isVideoSong) }
+                        .filterNot { blocked.blocks(it) }
+                        .take(12)
+                }
+            }.awaitAll()
+        }
+        val rounds = perArtist.maxOfOrNull { it.size } ?: 0
+        artistPicks.value = (0 until rounds).flatMap { i -> perArtist.mapNotNull { it.getOrNull(i) } }
+    }
+
     private suspend fun getQuickPicks() {
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        val excluded = excludedIds.first()
+        val excluded = excludedIds.first() + sessionHiddenQuickPickIds.value
         when (quickPicksEnum.first()) {
             QuickPicks.QUICK_PICKS -> {
                 val relatedSongs = database.quickPicks().first().filterVideoSongs(hideVideoSongs)
@@ -604,6 +665,20 @@ class HomeViewModel @Inject constructor(
                 }
             }
         }
+        quickPicks.value
+            ?.filterNot { it.song.isLocal }
+            ?.take(3)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { topPicks ->
+                scheduleIdleHomePreheating(
+                    topPicks.map { song ->
+                        com.metrolist.music.playback.PrebufferCandidate(
+                            mediaId = song.id,
+                            isExplicit = song.song.explicit,
+                        )
+                    },
+                )
+            }
     }
 
     /** Songs for the one or two genres the user listens to most, found by searching YouTube for the genre. */
@@ -758,6 +833,8 @@ class HomeViewModel @Inject constructor(
                     quickPicksJob.join()
                 }
             }
+
+            launch(Dispatchers.IO) { getArtistPicks() }
 
             launch(Dispatchers.IO) {
                 forgottenFavorites.value = database.forgottenFavorites().first()
@@ -1022,6 +1099,8 @@ class HomeViewModel @Inject constructor(
         if (isRefreshing.value) return
         isRefreshing.value = true
         viewModelScope.launch(Dispatchers.IO) {
+            // A full refresh starts over: songs hidden by "换一批" become eligible again.
+            sessionHiddenQuickPickIds.value = emptySet()
             // If a chip is selected, reload the chip's content instead of the default home
             val currentChip = selectedChip.value
             if (currentChip != null) {
@@ -1105,6 +1184,25 @@ class HomeViewModel @Inject constructor(
             refresh()
         }
     }
+
+    /**
+     * Shows a different set of quick picks without touching anything else on the home
+     * screen. Unlike [refreshWithoutCurrentPicks] the currently shown songs are only
+     * hidden for this session (no persistence), so the next full refresh brings them
+     * back and nothing gets permanently lost.
+     */
+    fun shuffleQuickPicks() {
+        if (isRefreshing.value) return
+        val shownIds = quickPicks.value.orEmpty().map { it.id }
+        if (shownIds.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            sessionHiddenQuickPickIds.value = sessionHiddenQuickPickIds.value + shownIds
+            getQuickPicks()
+        }
+    }
+
+    /** Ids hidden by [shuffleQuickPicks]; cleared on a full refresh so they can come back. */
+    private val sessionHiddenQuickPickIds = MutableStateFlow<Set<String>>(emptySet())
 
     override fun onCleared() {
         super.onCleared()

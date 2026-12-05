@@ -64,7 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -109,8 +109,8 @@ fun CustomiseStage(
     var step by rememberSaveable { mutableIntStateOf(0) }
     var finishing by rememberSaveable { mutableStateOf(false) }
     val (playerStyle) = rememberEnumPreference(PlayerStyleKey, PlayerStyle.DEFAULT)
-    // Immersive brings its own button and slider look, so the other steps are skipped.
-    val lastStep = if (playerStyle == PlayerStyle.SPOTIFY) 0 else LAST_STEP
+    // Immersive and Minimal bring their own button and slider look, so the other steps are skipped.
+    val lastStep = if (playerStyle == PlayerStyle.SPOTIFY || playerStyle == PlayerStyle.MINIMAL) 0 else LAST_STEP
 
     LaunchedEffect(Unit) {
         if (intro) {

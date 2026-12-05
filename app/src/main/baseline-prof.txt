@@ -1,0 +1,29 @@
+# Interlude Music ART Baseline Profile
+# 预编译应用冷启动、首页推荐、搜索、全屏播放器、歌词翻译、音频解码与网络解析关键热路径
+
+HSPLcom/metrolist/music/App;->**(**)**
+HSPLcom/metrolist/music/App$**;->**(**)**
+HSPLcom/metrolist/music/MainActivity;->**(**)**
+HSPLcom/metrolist/music/MainActivity$**;->**(**)**
+
+HSPLcom/metrolist/music/playback/**;->**(**)**
+HSPLcom/metrolist/music/utils/InnerTubeXPlayer;->**(**)**
+HSPLcom/metrolist/music/utils/InnerTubeXPlayer$**;->**(**)**
+HSPLcom/metrolist/music/utils/SharedHttpClient;->**(**)**
+HSPLcom/metrolist/music/utils/SharedHttpClient$**;->**(**)**
+HSPLcom/metrolist/music/utils/FastStreamStrategy;->**(**)**
+HSPLcom/metrolist/music/utils/FastStreamStrategy$**;->**(**)**
+
+HSPLcom/metrolist/music/ui/player/**;->**(**)**
+HSPLcom/metrolist/music/ui/component/**;->**(**)**
+HSPLcom/metrolist/music/ui/menu/**;->**(**)**
+HSPLcom/metrolist/music/ui/screens/HomeScreen**;->**(**)**
+HSPLcom/metrolist/music/ui/screens/search/**;->**(**)**
+
+HSPLcom/metrolist/music/viewmodels/**;->**(**)**
+HSPLcom/metrolist/music/lyrics/**;->**(**)**
+HSPLcom/metrolist/music/recognition/**;->**(**)**
+HSPLcom/metrolist/music/db/MusicDatabase;->**(**)**
+HSPLcom/metrolist/music/db/MusicDatabase$**;->**(**)**
+
+HSPLcom/metrolist/innertubex/**;->**(**)**

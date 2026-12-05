@@ -1,12 +1,14 @@
 package com.metrolist.music.recognition
 
-import android.util.Base64
+import com.metrolist.shazamkit.ShazamEmptyFingerprintException
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
 import java.util.zip.CRC32
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
@@ -98,6 +100,9 @@ internal object ShazamSignatureGenerator {
                 offset += 128
             }
             Timber.tag(TAG).d("Fingerprint processing complete: %d samples, %d peaks", numSamples, totalPeaks)
+            if (totalPeaks <= 0) {
+                throw ShazamEmptyFingerprintException()
+            }
             return encodeSignature()
         }
 
@@ -191,6 +196,7 @@ internal object ShazamSignatureGenerator {
                 val peakMagAfter = ln(max(1.0 / 64.0, fftMinus46[binPos + 1])) * 1477.3 + 6144
 
                 val peakVariation1 = peakMag * 2 - peakMagBefore - peakMagAfter
+                if (abs(peakVariation1) < 1e-6) continue
                 val peakVariation2 = (peakMagAfter - peakMagBefore) * 32 / peakVariation1
 
                 val correctedBin = binPos * 64.0 + peakVariation2
@@ -290,7 +296,7 @@ internal object ShazamSignatureGenerator {
             fullBytes[6] = ((crc32Value shr 16) and 0xFF).toByte()
             fullBytes[7] = ((crc32Value shr 24) and 0xFF).toByte()
 
-            val base64 = Base64.encodeToString(fullBytes, Base64.NO_WRAP)
+            val base64 = Base64.getEncoder().encodeToString(fullBytes)
             return "data:audio/vnd.shazam.sig;base64,$base64"
         }
     }

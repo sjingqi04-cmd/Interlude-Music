@@ -13,6 +13,8 @@ import com.metrolist.music.constants.DefaultFrostedGlassBlurLevel
 import com.metrolist.music.constants.DefaultFrostedGlassUi
 import com.metrolist.music.constants.FrostedGlassBlurLevelKey
 import com.metrolist.music.constants.FrostedGlassUiKey
+import com.metrolist.music.constants.SoftIconsKey
+import com.metrolist.music.ui.icons.LocalSoftIcons
 import com.metrolist.music.ui.theme.LocalGlassChromeHaze
 import com.metrolist.music.ui.theme.fadingGlass
 import android.Manifest
@@ -22,6 +24,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -32,6 +35,7 @@ import android.widget.Toast
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -112,7 +116,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -164,10 +168,12 @@ import com.metrolist.music.constants.DismissedStandaloneUpdateKey
 import com.metrolist.music.constants.DensityScaleKey
 import com.metrolist.music.constants.DisableScreenshotKey
 import com.metrolist.music.constants.DynamicThemeKey
+import com.metrolist.music.constants.ForceDynamicColorKey
 import com.metrolist.music.constants.EnableHighRefreshRateKey
 import com.metrolist.music.constants.EnableLandscapeScalingKey
 import com.metrolist.music.constants.ExperimentalLyricsKey
 import com.metrolist.music.constants.ForceBottomNavBarKey
+import com.metrolist.music.constants.ForcePortraitUiKey
 import com.metrolist.music.constants.LastSeenVersionKey
 import com.metrolist.music.constants.ListenTogetherInTopBarKey
 import com.metrolist.music.constants.ListenTogetherUsernameKey
@@ -227,6 +233,7 @@ import com.metrolist.music.utils.ReleaseInfo
 import com.metrolist.music.utils.SearchRoutes
 import com.metrolist.music.utils.SyncUtils
 import com.metrolist.music.utils.ArtistNameAliases
+import com.metrolist.music.ui.component.UpdateInstallHost
 import com.metrolist.music.utils.UpdateInstaller
 import com.metrolist.music.utils.Updater
 import com.metrolist.music.utils.dataStore
@@ -478,7 +485,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Lyrics translation should produce Chinese by default; migrate the old English default.
+            // 兼容老版本英文翻译默认值，自动迁移到简体中文
             if (preferences[com.metrolist.music.constants.TranslateLanguageKey] == "en") {
                 safeDataStoreEdit { settings ->
                     settings[com.metrolist.music.constants.TranslateLanguageKey] = "zh-CN"
@@ -599,6 +606,7 @@ class MainActivity : FragmentActivity() {
         }
 
         val enableDynamicTheme by rememberPreference(DynamicThemeKey, defaultValue = true)
+        val forceDynamicColor by rememberPreference(ForceDynamicColorKey, defaultValue = false)
         val enableHighRefreshRate by rememberPreference(EnableHighRefreshRateKey, defaultValue = true)
 
         LaunchedEffect(enableHighRefreshRate) {
@@ -648,6 +656,7 @@ class MainActivity : FragmentActivity() {
                 pureBlackEnabled && useDarkTheme
             }
         val frostedUi by rememberPreference(FrostedGlassUiKey, defaultValue = DefaultFrostedGlassUi)
+        val softIcons by rememberPreference(SoftIconsKey, defaultValue = true)
         val frostedBlurLevel by rememberPreference(FrostedGlassBlurLevelKey, defaultValue = DefaultFrostedGlassBlurLevel)
 
         val (selectedThemeColorInt) = rememberPreference(SelectedThemeColorKey, defaultValue = DefaultThemeColor.toArgb())
@@ -713,11 +722,18 @@ class MainActivity : FragmentActivity() {
                 }
         }
 
+        val animatedThemeColor by animateColorAsState(
+            targetValue = themeColor,
+            animationSpec = tween(durationMillis = 700),
+            label = "themeColor",
+        )
+
         MetrolistTheme(
             darkTheme = useDarkTheme,
             pureBlack = pureBlack,
-            themeColor = themeColor,
+            themeColor = animatedThemeColor,
             frostedUi = frostedUi,
+            forceColor = enableDynamicTheme && forceDynamicColor,
         ) {
             val currentDensity = LocalDensity.current
             val windowInfo = LocalWindowInfo.current
@@ -798,6 +814,15 @@ class MainActivity : FragmentActivity() {
                     navigationItems.mapIndexed { i, s -> s.route to i }.toMap()
                 }
                 val (forceBottomNav) = rememberPreference(ForceBottomNavBarKey, defaultValue = false)
+                val (forcePortraitUi) = rememberPreference(ForcePortraitUiKey, defaultValue = false)
+                LaunchedEffect(forcePortraitUi) {
+                    requestedOrientation =
+                        if (forcePortraitUi) {
+                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        } else {
+                            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        }
+                }
                 val (slimNav) = rememberPreference(SlimNavBarKey, defaultValue = false)
                 val (defaultOpenTabInt) = rememberPreference(DefaultOpenTabKey, defaultValue = NavigationTab.HOME.name)
                 val defaultOpenTab = remember(defaultOpenTabInt) {
@@ -923,12 +948,6 @@ class MainActivity : FragmentActivity() {
                             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
                             .add(WindowInsets(top = AppBarHeight, bottom = bottom))
                     }
-                appBarScrollBehavior(
-                    canScroll = {
-                        playerBottomSheetState.isCollapsed || playerBottomSheetState.isDismissed
-                    },
-                )
-
                 val topAppBarScrollBehavior =
                     appBarScrollBehavior(
                         canScroll = {
@@ -936,8 +955,7 @@ class MainActivity : FragmentActivity() {
                         },
                     )
 
-                // A single bouncy progress drives both the nav bar sliding away and the mini
-                // player settling to the very bottom, so they move together without a gap.
+                // 由顶栏滚动偏移驱动单一弹性进度，同步将底部「首页 · 搜索 · 媒体库」栏滑出并让 MiniPlayer 顺滑下沉贴底，避免留空隙
                 val navBarHideTarget by remember {
                     derivedStateOf {
                         val state = topAppBarScrollBehavior.state
@@ -1051,6 +1069,13 @@ class MainActivity : FragmentActivity() {
                             !(isListenTogetherScreen && listenTogetherInTopBar)
                     }
 
+                // 未渲染顶栏（如冷启动直接进入搜索页）时为折叠状态提供默认限幅，保证下滑隐藏底栏始终一致可用
+                LaunchedEffect(shouldShowTopBar, density) {
+                    if (!shouldShowTopBar && topAppBarScrollBehavior.state.heightOffsetLimit == 0f) {
+                        topAppBarScrollBehavior.state.heightOffsetLimit = -with(density) { AppBarHeight.toPx() }
+                    }
+                }
+
                 val coroutineScope = rememberCoroutineScope()
                 var sharedSong: SongItem? by remember {
                     mutableStateOf(null)
@@ -1110,6 +1135,7 @@ class MainActivity : FragmentActivity() {
 
                 CompositionLocalProvider(
                     LocalFrostedUi provides frostedUi,
+                    LocalSoftIcons provides softIcons,
                     LocalGlassBlur provides frostedBlurLevel.dp,
                     LocalGlassHaze provides menuHazeState,
                     LocalGlassChromeHaze provides contentHazeState,
@@ -1321,9 +1347,7 @@ class MainActivity : FragmentActivity() {
                                             navController = navController,
                                             pureBlack = pureBlack,
                                             modifier = Modifier.graphicsLayer {
-                                                // As the nav bar springs away, let the mini player settle
-                                                // down into the freed space so no gap is left below it.
-                                                // Only while collapsed; the expanded player fills the screen.
+                                                // 底部导航栏随下滑弹走后，让 MiniPlayer 同步下沉贴底，避免留出空白缝隙
                                                 translationY =
                                                     if (playerBottomSheetState.isCollapsed) {
                                                         navPadding.toPx() * hideProgress
@@ -1362,7 +1386,7 @@ class MainActivity : FragmentActivity() {
                                                     val activeHeightPx = activeNavBarHeight.toPx()
                                                     val totalHeightPx = navBarTotalHeight.toPx()
 
-                                                    // Bouncy spring progress shared with the mini player below.
+                                                    // 与 MiniPlayer 下沉共用的弹性隐藏进度
                                                     val scrollHideFraction = hideProgress
                                                     val scrollHideOffset = totalHeightPx * scrollHideFraction
 
@@ -1604,6 +1628,10 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
                         }
+                    }
+
+                    if (BuildConfig.UPDATER_AVAILABLE) {
+                        UpdateInstallHost()
                     }
 
                     if (!showChangelog.value) {

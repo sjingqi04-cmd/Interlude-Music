@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.screens.search
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,13 +22,16 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -53,10 +57,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -95,7 +100,11 @@ import com.metrolist.music.viewmodels.OnlineSearchSuggestionViewModel
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import java.time.LocalDateTime
+
+private const val SUGGESTION_GAP_HOURS = 12L
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
@@ -123,20 +132,16 @@ fun OnlineSearchScreen(
     val recentSongs by remember { database.recentlyPlayedSongs() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val recentRowState = rememberLazyListState()
+    // The cutoff is worked out again each time collection restarts, e.g. when the app is reopened.
+    val suggestedSongs by remember {
+        flow { emitAll(database.suggestedSongs(LocalDateTime.now().minusHours(SUGGESTION_GAP_HOURS))) }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     LaunchedEffect(recentSongs.firstOrNull()?.id) {
         if (recentSongs.isNotEmpty()) recentRowState.animateScrollToItem(0)
     }
 
     val autoRadioQueue by rememberPreference(AutoRadioQueueKey, defaultValue = true)
-
-    LaunchedEffect(Unit) {
-        snapshotFlow { lazyListState.firstVisibleItemScrollOffset }
-            .drop(1)
-            .collect {
-                keyboardController?.hide()
-            }
-    }
 
     LaunchedEffect(query) {
         snapshotFlow { query }.debounce(200L).collectLatest {
@@ -146,11 +151,17 @@ fun OnlineSearchScreen(
 
     LazyColumn(
         state = lazyListState,
-        contentPadding = LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Bottom).asPaddingValues(),
+        // Leave room for the mini player, navigation bar and keyboard so the last item can be scrolled into view.
+        contentPadding =
+            LocalPlayerAwareWindowInsets.current
+                .union(WindowInsets.ime)
+                .only(WindowInsetsSides.Bottom)
+                .asPaddingValues(),
         modifier =
             Modifier
                 .fillMaxSize()
-                .background(Color.Transparent),
+                .background(Color.Transparent)
+                .nestedScroll(rememberHideKeyboardOnDragConnection(keyboardController)),
     ) {
         // Show parsed URL item at the top if present
         if (viewState.isUrlQuery && viewState.parsedUrlItem != null) {
@@ -396,47 +407,79 @@ fun OnlineSearchScreen(
             }
         }
 
-        if (query.isEmpty() && recentSongs.isNotEmpty()) {
-            item(key = "recently_played_header") {
-                Text(
-                    text = stringResource(R.string.recently_played),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface)
-                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-                )
+        if (query.isEmpty()) {
+            val playSong: (Song) -> Unit = { song ->
+                if (song.id == mediaMetadata?.id) {
+                    playerConnection.togglePlayPause()
+                } else {
+                    playerConnection.playQueue(YouTubeQueue.radio(song.toMediaMetadata()))
+                }
+                onDismiss()
             }
 
-            item(key = "recently_played_row") {
-                LazyRow(
-                    state = recentRowState,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface),
-                ) {
-                    items(recentSongs, key = { it.id }) { song ->
-                        RecentlyPlayedCard(
-                            song = song,
-                            onClick = {
-                                if (song.id == mediaMetadata?.id) {
-                                    playerConnection.togglePlayPause()
-                                } else {
-                                    playerConnection.playQueue(YouTubeQueue.radio(song.toMediaMetadata()))
-                                }
-                                onDismiss()
-                            },
-                        )
+            songCardSection(
+                key = "recently_played",
+                title = R.string.recently_played,
+                songs = recentSongs,
+                rowState = recentRowState,
+                pureBlack = pureBlack,
+                onSongClick = playSong,
+            )
+
+            if (suggestedSongs.isNotEmpty()) {
+                item(key = "suggested_songs_header") {
+                    SongSectionTitle(title = R.string.suggestions, pureBlack = pureBlack)
+                }
+
+                items(suggestedSongs, key = { "suggested_song_${it.id}" }) { song ->
+                    val showMenu = {
+                        menuState.show {
+                            SongMenu(
+                                originalSong = song,
+                                onDismiss = {
+                                    menuState.dismiss()
+                                    onDismiss()
+                                },
+                            )
+                        }
                     }
+
+                    SongListItem(
+                        song = song,
+                        isActive = song.id == mediaMetadata?.id,
+                        isPlaying = isPlaying,
+                        trailingContent = {
+                            IconButton(onClick = showMenu) {
+                                Icon(
+                                    painter = painterResource(R.drawable.more_vert),
+                                    contentDescription = null,
+                                )
+                            }
+                        },
+                        modifier =
+                            Modifier
+                                .combinedClickable(
+                                    onClick = { playSong(song) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showMenu()
+                                    },
+                                ).background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface)
+                                .animateItem(),
+                    )
                 }
             }
         }
 
-        items(viewState.history, key = { "history_${it.query}" }) { history ->
+        // 未输入关键词时展示最近搜索记录，输入时按前缀精确过滤避免切换瞬间显示无关旧条目
+        val recentSearches =
+            if (query.isEmpty()) {
+                viewState.history.take(5)
+            } else {
+                viewState.history.filter { it.query.startsWith(query, ignoreCase = true) }.take(3)
+            }
+
+        items(recentSearches, key = { "history_${it.query}" }) { history ->
             SuggestionItem(
                 query = history.query,
                 online = false,
@@ -553,7 +596,7 @@ fun OnlineSearchScreen(
             }
         }
 
-        if ((viewState.items.isNotEmpty() || viewState.localSongs.isNotEmpty()) && viewState.history.size + viewState.suggestions.size > 0) {
+        if ((viewState.items.isNotEmpty() || viewState.localSongs.isNotEmpty()) && recentSearches.size + viewState.suggestions.size > 0) {
             item(key = "search_divider") {
                 HorizontalDivider(
                     modifier = Modifier.animateItem(),
@@ -838,8 +881,58 @@ fun SuggestionItem(
     }
 }
 
+private fun LazyListScope.songCardSection(
+    key: String,
+    @StringRes title: Int,
+    songs: List<Song>,
+    rowState: LazyListState,
+    pureBlack: Boolean,
+    onSongClick: (Song) -> Unit,
+) {
+    if (songs.isEmpty()) return
+
+    item(key = "${key}_header") {
+        SongSectionTitle(title = title, pureBlack = pureBlack)
+    }
+
+    item(key = "${key}_row") {
+        LazyRow(
+            state = rowState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface),
+        ) {
+            items(songs, key = { it.id }) { song ->
+                SongCard(
+                    song = song,
+                    onClick = { onSongClick(song) },
+                )
+            }
+        }
+    }
+}
+
 @Composable
-private fun RecentlyPlayedCard(
+private fun SongSectionTitle(
+    @StringRes title: Int,
+    pureBlack: Boolean,
+) {
+    Text(
+        text = stringResource(title),
+        style = MaterialTheme.typography.titleMedium,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface)
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+    )
+}
+
+@Composable
+private fun SongCard(
     song: Song,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,

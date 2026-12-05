@@ -25,7 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -75,6 +75,14 @@ fun SettingsScreen(
                 )
             )
         )
+
+        // Account card — tapping the card body opens the account page
+        AccountCard(
+            navController = navController,
+            onClick = { navController.navigate("settings/account") },
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
 
         // User Interface Section
         Material3SettingsGroup(

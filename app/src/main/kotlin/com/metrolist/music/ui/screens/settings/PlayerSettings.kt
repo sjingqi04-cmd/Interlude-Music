@@ -30,7 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -244,12 +244,15 @@ fun PlayerSettings(
             },
             title = stringResource(R.string.audio_quality),
             current = audioQuality,
-            values = AudioQuality.values().toList(),
+            // High and Low stay supported for existing users but are no longer offered
+            values = listOf(AudioQuality.AUTO, AudioQuality.OPUS, AudioQuality.AAC),
             valueText = {
                 when (it) {
                     AudioQuality.AUTO -> stringResource(R.string.audio_quality_auto)
                     AudioQuality.HIGH -> stringResource(R.string.audio_quality_high)
                     AudioQuality.LOW -> stringResource(R.string.audio_quality_low)
+                    AudioQuality.OPUS -> stringResource(R.string.audio_quality_opus)
+                    AudioQuality.AAC -> stringResource(R.string.audio_quality_aac)
                 }
             }
         )
@@ -298,6 +301,8 @@ fun PlayerSettings(
                                 AudioQuality.AUTO -> stringResource(R.string.audio_quality_auto)
                                 AudioQuality.HIGH -> stringResource(R.string.audio_quality_high)
                                 AudioQuality.LOW -> stringResource(R.string.audio_quality_low)
+                                AudioQuality.OPUS -> stringResource(R.string.audio_quality_opus)
+                                AudioQuality.AAC -> stringResource(R.string.audio_quality_aac)
                             }
                         )
                     },

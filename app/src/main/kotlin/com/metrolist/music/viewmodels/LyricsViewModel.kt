@@ -38,6 +38,9 @@ class LyricsViewModel @Inject constructor() : ViewModel() {
     private val _lines = MutableStateFlow<List<LyricsEntry>>(emptyList())
     val lines: StateFlow<List<LyricsEntry>> = _lines.asStateFlow()
 
+    private val _processedLyricsSource = MutableStateFlow<String?>(null)
+    val processedLyricsSource: StateFlow<String?> = _processedLyricsSource.asStateFlow()
+
     private val _mergedLyricsList = MutableStateFlow<List<LyricsListItem>>(emptyList())
     val mergedLyricsList: StateFlow<List<LyricsListItem>> = _mergedLyricsList.asStateFlow()
 
@@ -71,6 +74,7 @@ class LyricsViewModel @Inject constructor() : ViewModel() {
             }
             
             _lines.value = processedLines
+            _processedLyricsSource.value = lyrics
             updateMergedList(processedLines, showIntervalIndicator)
 
             // Romanize in the background after the UI has been updated

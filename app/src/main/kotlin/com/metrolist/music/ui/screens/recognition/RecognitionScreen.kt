@@ -19,7 +19,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -36,6 +38,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -86,10 +90,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -110,6 +115,11 @@ import com.metrolist.music.db.entities.RecognitionHistory
 import com.metrolist.music.recognition.MusicRecognitionService
 import com.metrolist.music.recognition.RecognitionForegroundService
 import com.metrolist.music.recognition.RecognitionPlayback
+import com.metrolist.innertube.YouTube
+import com.metrolist.innertube.models.SongItem
+import com.metrolist.innertube.models.WatchEndpoint
+import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.SearchRoutes
@@ -393,9 +403,30 @@ fun RecognitionScreen(
                         SuccessState(
                             result = status.result,
                             onPlayOnApp = { result ->
-                                // Search for the track on YouTube Music
-                                val searchQuery = "${result.title} ${result.artist}"
-                                navController.navigate(SearchRoutes.resultRoute(searchQuery))
+                                // Play the track directly instead of only opening search results,
+                                // so tapping the recognized song actually starts the music.
+                                coroutineScope.launch {
+                                    val query = "${result.title} ${result.artist}"
+                                    val song =
+                                        YouTube
+                                            .searchSummary(query)
+                                            .getOrNull()
+                                            ?.summaries
+                                            ?.flatMap { it.items }
+                                            ?.filterIsInstance<SongItem>()
+                                            ?.firstOrNull()
+                                    if (song != null) {
+                                        playerConnection?.playQueue(
+                                            YouTubeQueue(
+                                                WatchEndpoint(videoId = song.id),
+                                                song.toMediaMetadata(),
+                                            ),
+                                        )
+                                        navController.navigateUp()
+                                    } else {
+                                        navController.navigate(SearchRoutes.resultRoute(query))
+                                    }
+                                }
                             },
                             onTryAgain = {
                                 startRecognition()
@@ -434,6 +465,27 @@ private fun ReadyState(
     continuousListening: Boolean,
     onContinuousListeningChange: (Boolean) -> Unit,
 ) {
+    // Gentle idle breathing so the button reads as "ready to tap", plus a press
+    // scale so the tap itself is acknowledged instead of feeling inert.
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val infiniteTransition = rememberInfiniteTransition(label = "readyBreathing")
+    val breathe by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "breathe",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "pressScale",
+    )
+    val label = stringResource(R.string.tap_to_recognize)
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -442,17 +494,27 @@ private fun ReadyState(
             modifier =
                 Modifier
                     .size(200.dp)
-                    .clip(CircleShape)
+                    .graphicsLayer {
+                        val scale = pressScale * (1f + 0.035f * breathe)
+                        scaleX = scale
+                        scaleY = scale
+                    }.clip(CircleShape)
                     .background(
                         Brush.radialGradient(
                             colors =
                                 listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.3f + 0.12f * breathe),
                                     MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
                                     Color.Transparent,
                                 ),
                         ),
-                    ).clickable { onStartRecognition() },
+                    ).clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClickLabel = label,
+                        onClick = onStartRecognition,
+                    ),
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -465,7 +527,7 @@ private fun ReadyState(
             ) {
                 Icon(
                     painter = painterResource(R.drawable.mic),
-                    contentDescription = null,
+                    contentDescription = label,
                     modifier = Modifier.size(64.dp),
                     tint = MaterialTheme.colorScheme.onPrimary,
                 )

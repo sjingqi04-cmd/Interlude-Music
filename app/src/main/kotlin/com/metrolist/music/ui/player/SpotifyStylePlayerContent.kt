@@ -20,8 +20,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,10 +65,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -150,7 +152,17 @@ fun SpotifyStylePlayerContent(
     val blurRadiusPx = with(LocalDensity.current) { 24.dp.toPx() }
     val blurCache = remember { object { var radius = Float.NaN; var effect: RenderEffect? = null } }
 
-    Box(modifier.fillMaxSize().background(Color.Black)) {
+    // 全屏由点击屏幕空白切换：非全屏时点一下进入，全屏时点一下切回完整控制栏。
+    // The lyrics overlay sits above this box and consumes its own taps, so only
+    // genuinely empty areas reach here.
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(isFullScreen) {
+                detectTapGestures(onTap = { onFullScreen() })
+            },
+    ) {
         if (showArtwork) {
             Box(
                 Modifier.fillMaxSize().graphicsLayer {
@@ -200,7 +212,10 @@ fun SpotifyStylePlayerContent(
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f)))),
         )
 
-        overlay()
+        // The lyrics overlay fades out as the queue opens, so it does not sit sharp on top of the blurred queue backdrop.
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = (1f - queueProgress() * 2f).coerceIn(0f, 1f) }) {
+            overlay()
+        }
 
         if (playbackError != null && !showLyrics) {
             Box(
@@ -237,11 +252,12 @@ fun SpotifyStylePlayerContent(
                     )
                 }
             }
-            IconButton(onClick = onFullScreen) {
+            // Lyrics lives here; fullscreen is reached by tapping the artwork instead.
+            IconButton(onClick = onToggleLyrics) {
                 Icon(
-                    painterResource(if (isFullScreen) R.drawable.fullscreen_exit else R.drawable.fullscreen),
+                    painterResource(R.drawable.lyrics),
                     null,
-                    tint = Color.White,
+                    tint = if (showLyrics) MaterialTheme.colorScheme.primary else Color.White,
                 )
             }
             IconButton(onClick = onMore) {
@@ -312,6 +328,7 @@ fun SpotifyStylePlayerContent(
                 Text(formatTime(total), color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
             }
 
+            // Fullscreen lyrics: hide the transport buttons and bottom row, keep title and seek bar.
             AnimatedVisibility(
                 visible = !isFullScreen,
                 enter = fadeIn(tween(300)),
@@ -413,13 +430,6 @@ fun SpotifyStylePlayerContent(
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        IconButton(onClick = onToggleLyrics) {
-                            Icon(
-                                painterResource(R.drawable.lyrics),
-                                null,
-                                tint = if (showLyrics) MaterialTheme.colorScheme.primary else Color.White,
                             )
                         }
                         IconButton(onClick = onSleepTimer) {

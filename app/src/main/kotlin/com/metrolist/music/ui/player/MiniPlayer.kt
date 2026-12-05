@@ -74,7 +74,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -110,6 +110,8 @@ import com.metrolist.music.ui.component.Icon as MIcon
 import androidx.compose.ui.draw.blur
 import com.metrolist.music.constants.MiniPlayerBackgroundStyle
 import com.metrolist.music.constants.MiniPlayerBackgroundStyleKey
+import com.metrolist.music.constants.DefaultMiniPlayerCornerRadius
+import com.metrolist.music.constants.MiniPlayerCornerRadiusKey
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
@@ -172,6 +174,11 @@ private fun NewMiniPlayer(
         MiniPlayerBackgroundStyleKey,
         defaultValue = MiniPlayerBackgroundStyle.BLUR,
     )
+    val miniPlayerCornerRadius by rememberPreference(
+        MiniPlayerCornerRadiusKey,
+        defaultValue = DefaultMiniPlayerCornerRadius,
+    )
+    val miniPlayerShape = RoundedCornerShape(miniPlayerCornerRadius.dp)
     val context = LocalContext.current
     var gradientColors by remember { mutableStateOf<List<Color>>(emptyList()) }
     val gradientColorsCache = remember { mutableMapOf<String, List<Color>>() }
@@ -185,8 +192,6 @@ private fun NewMiniPlayer(
     // Player states - only collect what's needed at this level
     val playbackState by playerConnection.playbackState.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val isPlaying by playerConnection.isPlaying.collectAsState()
-    val isMuted by playerConnection.isMuted.collectAsStateWithLifecycle()
     val canSkipNext by playerConnection.canSkipNext.collectAsStateWithLifecycle()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsStateWithLifecycle()
 
@@ -294,7 +299,10 @@ private fun NewMiniPlayer(
             MiniPlayerBackgroundStyle.BLUR -> MaterialTheme.colorScheme.surfaceContainer
             MiniPlayerBackgroundStyle.GRADIENT -> MaterialTheme.colorScheme.surfaceContainer
             MiniPlayerBackgroundStyle.PURE_BLACK -> Color.Black
+            MiniPlayerBackgroundStyle.FROSTED_GLASS -> MaterialTheme.colorScheme.surfaceContainer
         }
+    val useGlass = miniPlayerBackground == MiniPlayerBackgroundStyle.FROSTED_GLASS ||
+        (LocalFrostedUi.current && miniPlayerBackground == MiniPlayerBackgroundStyle.DEFAULT)
     val forceLightColors =
         !useDarkTheme && (
             miniPlayerBackground == MiniPlayerBackgroundStyle.PURE_BLACK ||
@@ -384,18 +392,18 @@ private fun NewMiniPlayer(
                     .then(if (isTabletLandscape) Modifier.width(500.dp).align(Alignment.Center) else Modifier.fillMaxWidth())
                     .height(64.dp)
                     .offset { IntOffset(offsetXAnimatable.value.roundToInt(), 0) }
-                    .clip(RoundedCornerShape(32.dp))
+                    .clip(miniPlayerShape)
                     .then(
-                        if (LocalFrostedUi.current && miniPlayerBackground == MiniPlayerBackgroundStyle.DEFAULT) {
-                            Modifier.glass(RoundedCornerShape(32.dp), tintAlpha = 0.45f, bordered = false, chrome = true)
+                        if (useGlass) {
+                            Modifier.glass(miniPlayerShape, tintAlpha = if (miniPlayerBackground == MiniPlayerBackgroundStyle.FROSTED_GLASS) 0.3f else 0.45f, bordered = false, chrome = true, force = true)
                         } else {
                             Modifier.background(color = backgroundColor)
                         },
                     )
                     .border(
                         1.dp,
-                        outlineColor.copy(alpha = if (LocalFrostedUi.current && miniPlayerBackground == MiniPlayerBackgroundStyle.DEFAULT) 0.1f else 0.3f),
-                        RoundedCornerShape(32.dp),
+                        outlineColor.copy(alpha = if (useGlass && miniPlayerBackground != MiniPlayerBackgroundStyle.FROSTED_GLASS) 0.1f else 0.3f),
+                        miniPlayerShape,
                     )
                     .clickable(
                         interactionSource = interactionSource,
@@ -493,6 +501,7 @@ private fun NewMiniPlayer(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                 }
+
                 MiniTransportSkipButton(
                     icon = R.drawable.skip_next,
                     contentDescription = stringResource(R.string.next),

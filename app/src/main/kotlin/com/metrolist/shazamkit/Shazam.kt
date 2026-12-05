@@ -1,11 +1,16 @@
 package com.metrolist.shazamkit
 
+import com.metrolist.innertube.YouTube
+import com.metrolist.music.utils.SharedHttpClient
 import com.metrolist.shazamkit.models.RecognitionResult
 import com.metrolist.shazamkit.models.ShazamRequestJson
 import com.metrolist.shazamkit.models.ShazamResponseJson
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.header
@@ -21,39 +26,127 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import timber.log.Timber
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.Proxy
+import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.random.Random
+
+class ShazamNoMatchException(
+    message: String = "No match found",
+) : Exception(message)
+
+class ShazamEmptyFingerprintException(
+    message: String = "No audible audio peaks extracted",
+) : Exception(message)
+
+class ShazamNetworkException(
+    val kind: Kind,
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause) {
+    enum class Kind {
+        TIMEOUT,
+        NETWORK,
+        SERVER,
+        RATE_LIMITED,
+    }
+}
 
 object Shazam {
     private const val TAG = "ShazamApi"
-    private const val MIN_REQUEST_INTERVAL_MS = 1000L
-    private const val MAX_RETRIES = 3
-    private const val INITIAL_RETRY_DELAY_MS = 2000L
+    private const val SHAZAM_HOST = "amp.shazam.com"
+    private const val SHAZAM_BASE_URL = "https://$SHAZAM_HOST/discovery/v5/en/US/android/-/tag"
+    private const val SHAZAM_PREWARM_URL = "https://$SHAZAM_HOST/"
+    private const val MIN_REQUEST_INTERVAL_MS = 500L
+    private const val DEFAULT_MAX_RETRIES = 3
+    private const val INITIAL_RETRY_DELAY_MS = 1000L
     private const val CACHE_DURATION_MS = 300000L
 
     private var lastRequestTime = 0L
     private val requestMutex = Mutex()
     private val resultCache = ConcurrentHashMap<String, CachedResult>()
 
-    private val client by lazy {
-        HttpClient(OkHttp) {
-            install(ContentNegotiation) {
-                json(
-                    Json {
-                        isLenient = true
-                        ignoreUnknownKeys = true
-                        encodeDefaults = true
-                    },
-                )
-            }
-            expectSuccess = false
+    private data class ClientSignature(
+        val proxy: Proxy?,
+        val proxyAuth: String?,
+    )
 
-            install(HttpTimeout) {
-                requestTimeoutMillis = 30_000
+    private val clientLock = Any()
+
+    @Volatile
+    private var cachedSignature: ClientSignature? = null
+
+    @Volatile
+    private var cachedKtorClient: HttpClient? = null
+
+    @Volatile
+    private var cachedOkHttpClient: OkHttpClient? = null
+
+    private fun ensureClients(): Pair<HttpClient, OkHttpClient> {
+        val signature = ClientSignature(YouTube.proxy, YouTube.proxyAuth)
+        val existingKtor = cachedKtorClient
+        val existingOkHttp = cachedOkHttpClient
+        if (existingKtor != null && existingOkHttp != null && cachedSignature == signature) {
+            return existingKtor to existingOkHttp
+        }
+        return synchronized(clientLock) {
+            val latestKtor = cachedKtorClient
+            val latestOkHttp = cachedOkHttpClient
+            if (latestKtor != null && latestOkHttp != null && cachedSignature == signature) {
+                latestKtor to latestOkHttp
+            } else {
+                // 复用 SharedHttpClient 的连接池、HTTP/2 与 DoH 容灾解析器，同时放宽识曲读取/连接超时并跟随应用代理
+                val shazamOkHttp =
+                    SharedHttpClient
+                        .streamClient(signature.proxy, signature.proxyAuth)
+                        .newBuilder()
+                        .connectTimeout(15, TimeUnit.SECONDS)
+                        .readTimeout(25, TimeUnit.SECONDS)
+                        .writeTimeout(20, TimeUnit.SECONDS)
+                        .callTimeout(45, TimeUnit.SECONDS)
+                        .build()
+                val ktorClient =
+                    HttpClient(OkHttp) {
+                        engine {
+                            preconfigured = shazamOkHttp
+                        }
+                        install(ContentNegotiation) {
+                            json(
+                                Json {
+                                    isLenient = true
+                                    ignoreUnknownKeys = true
+                                    encodeDefaults = true
+                                },
+                            )
+                        }
+                        expectSuccess = false
+
+                        install(HttpTimeout) {
+                            connectTimeoutMillis = 15_000
+                            socketTimeoutMillis = 25_000
+                            requestTimeoutMillis = 40_000
+                        }
+                    }
+                cachedOkHttpClient = shazamOkHttp
+                cachedKtorClient = ktorClient
+                cachedSignature = signature
+                ktorClient to shazamOkHttp
             }
         }
+    }
+
+    /** 在录音启动瞬间预热 Shazam 域名 DNS 与 TLS/HTTP2 会话，消除上传识别时的冷握手等待。 */
+    fun prewarmConnection() {
+        val (_, okHttpClient) = ensureClients()
+        SharedHttpClient.prewarmHost(SHAZAM_PREWARM_URL, okHttpClient)
     }
 
     private val userAgents =
@@ -78,6 +171,7 @@ object Shazam {
     suspend fun recognize(
         signature: String,
         sampleDurationMs: Long,
+        maxRetries: Int = DEFAULT_MAX_RETRIES,
     ): Result<RecognitionResult> {
         val cacheKey = generateCacheKey(signature)
         getCachedResult(cacheKey)?.let { return Result.success(it) }
@@ -85,7 +179,10 @@ object Shazam {
         return try {
             Result.success(
                 requestMutex.withLock {
-                    getCachedResult(cacheKey) ?: executeRequest(signature, sampleDurationMs).also { cacheResult(cacheKey, it) }
+                    getCachedResult(cacheKey)
+                        ?: executeRequest(signature, sampleDurationMs, maxRetries).also {
+                            cacheResult(cacheKey, it)
+                        }
                 },
             )
         } catch (cancelled: CancellationException) {
@@ -100,36 +197,102 @@ object Shazam {
     private suspend fun executeRequest(
         signature: String,
         sampleDurationMs: Long,
+        maxRetries: Int,
+    ): RecognitionResult =
+        executeWithRetry(
+            maxAttempts = maxRetries.coerceAtLeast(1),
+            onRetryTransientFailure = { SharedHttpClient.markHostDegraded(SHAZAM_HOST) },
+        ) {
+            enforceRateLimit()
+            performRecognition(signature, sampleDurationMs)
+        }
+
+    internal suspend fun executeWithRetry(
+        maxAttempts: Int = DEFAULT_MAX_RETRIES,
+        onRetryTransientFailure: () -> Unit = {},
+        delayFn: suspend (Long) -> Unit = { delay(it) },
+        block: suspend (attempt: Int) -> RecognitionResult,
     ): RecognitionResult {
         var lastException: Exception? = null
 
-        for (attempt in 0 until MAX_RETRIES) {
+        for (attempt in 0 until maxAttempts) {
             try {
-                enforceRateLimit()
-
-                return performRecognition(signature, sampleDurationMs).also {
+                return block(attempt).also {
                     Timber.tag(TAG).d("Request succeeded on attempt %d", attempt + 1)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (noMatch: ShazamNoMatchException) {
+                throw noMatch
             } catch (e: Exception) {
                 lastException = e
-                Timber.tag(TAG).w(e, "Request failed on attempt %d/%d: %s", attempt + 1, MAX_RETRIES, e.message)
+                val retryKind = classifyFailure(e)
+                Timber.tag(TAG).w(
+                    e,
+                    "Request failed on attempt %d/%d (kind=%s): %s",
+                    attempt + 1,
+                    maxAttempts,
+                    retryKind,
+                    e.message,
+                )
 
-                if (e.message?.contains("429") == true ||
-                    e.message?.contains("Too many requests", ignoreCase = true) == true
-                ) {
-                    if (attempt < MAX_RETRIES - 1) {
-                        val delayTime = calculateBackoffDelay(attempt)
-                        Timber.tag(TAG).d("Rate limited, retrying in %dms (attempt %d/%d)", delayTime, attempt + 2, MAX_RETRIES)
-                        delay(delayTime)
-                        continue
+                if (retryKind != null && attempt < maxAttempts - 1) {
+                    if (retryKind == ShazamNetworkException.Kind.TIMEOUT ||
+                        retryKind == ShazamNetworkException.Kind.NETWORK
+                    ) {
+                        onRetryTransientFailure()
                     }
-                } else {
-                    throw e
+                    val delayTime = calculateBackoffDelay(attempt)
+                    Timber.tag(TAG).d("Retrying recognition in %dms (attempt %d/%d)", delayTime, attempt + 2, maxAttempts)
+                    delayFn(delayTime)
+                    continue
                 }
+
+                if (retryKind != null && e !is ShazamNetworkException) {
+                    throw ShazamNetworkException(retryKind, e.message ?: "Network failure", e)
+                }
+                throw e
             }
         }
 
-        throw lastException ?: Exception("Recognition failed after $MAX_RETRIES attempts")
+        val finalError = lastException ?: ShazamNetworkException(ShazamNetworkException.Kind.NETWORK, "Recognition failed")
+        val finalKind = classifyFailure(finalError)
+        if (finalKind != null && finalError !is ShazamNetworkException) {
+            throw ShazamNetworkException(finalKind, finalError.message ?: "Network failure", finalError)
+        }
+        throw finalError
+    }
+
+    internal fun classifyFailure(error: Throwable): ShazamNetworkException.Kind? {
+        var current: Throwable? = error
+        while (current != null) {
+            when (current) {
+                is ShazamNoMatchException,
+                is ShazamEmptyFingerprintException,
+                -> return null
+                is ShazamNetworkException -> return current.kind
+                is HttpRequestTimeoutException,
+                is ConnectTimeoutException,
+                is SocketTimeoutException,
+                is java.net.SocketTimeoutException,
+                is InterruptedIOException,
+                -> return ShazamNetworkException.Kind.TIMEOUT
+                is UnknownHostException,
+                is ConnectException,
+                is SSLException,
+                is IOException,
+                -> return ShazamNetworkException.Kind.NETWORK
+            }
+            val msg = current.message.orEmpty()
+            if (msg.contains("429") || msg.contains("Too many requests", ignoreCase = true)) {
+                return ShazamNetworkException.Kind.RATE_LIMITED
+            }
+            if (msg.contains("timeout", ignoreCase = true)) {
+                return ShazamNetworkException.Kind.TIMEOUT
+            }
+            current = current.cause
+        }
+        return null
     }
 
     /**
@@ -161,9 +324,10 @@ object Shazam {
                 timezone = timezones.random(),
             )
 
-        Timber.tag(TAG).d("Sending recognition request to Shazam API")
+        val (ktorClient, _) = ensureClients()
+        Timber.tag(TAG).d("Sending recognition request to Shazam API (sampleDurationMs=%d)", sampleDurationMs)
         val response =
-            client.post("https://amp.shazam.com/discovery/v5/en/US/android/-/tag/$uuid1/$uuid2") {
+            ktorClient.post("$SHAZAM_BASE_URL/$uuid1/$uuid2") {
                 parameter("sync", "true")
                 parameter("webv3", "true")
                 parameter("sampling", "true")
@@ -181,17 +345,17 @@ object Shazam {
             val statusCode = response.status.value
             Timber.tag(TAG).w("Shazam API returned HTTP %d", statusCode)
             when (statusCode) {
-                429 -> throw Exception("Too many requests")
-                404 -> throw Exception("No match found")
-                in 500..599 -> throw Exception("Shazam service temporarily unavailable")
-                else -> throw Exception("Recognition failed (error $statusCode)")
+                429 -> throw ShazamNetworkException(ShazamNetworkException.Kind.RATE_LIMITED, "Too many requests")
+                404 -> throw ShazamNoMatchException()
+                in 500..599 -> throw ShazamNetworkException(ShazamNetworkException.Kind.SERVER, "HTTP $statusCode")
+                else -> throw IllegalStateException("Recognition failed (HTTP $statusCode)")
             }
         }
 
         val shazamResponse = response.body<ShazamResponseJson>()
         Timber.tag(TAG).d("Shazam API response received, hasTrack=%s", shazamResponse.track != null)
         return shazamResponse.toRecognitionResult()
-            ?: throw Exception("No match found")
+            ?: throw ShazamNoMatchException()
     }
 
     /**

@@ -43,7 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
+import com.metrolist.music.eq.data.EQPresets
 import com.metrolist.music.eq.data.SavedEQProfile
 import timber.log.Timber
 
@@ -115,7 +116,9 @@ fun EqScreen(
         }
     }
 
-    val activeProfile = state.profiles.find { it.id == state.activeProfileId }
+    val activeProfile =
+        state.profiles.find { it.id == state.activeProfileId }
+            ?: EQPresets.byId(state.activeProfileId.orEmpty())
 
     EqScreenContent(
         profiles = state.profiles,
@@ -264,10 +267,36 @@ private fun EqScreenContent(
                 )
             }
 
+            // Built-in presets: always available, cannot be deleted
+            item {
+                Text(
+                    text = stringResource(R.string.eq_presets),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
+                )
+            }
+
+            items(EQPresets.all, key = { it.id }) { preset ->
+                EQPresetItem(
+                    preset = preset,
+                    isSelected = activeProfileId == preset.id,
+                    onSelected = { onProfileSelected(preset.id) }
+                )
+            }
+
             // Custom profiles only
             val customProfiles = profiles.filter { it.isCustom }
 
             if (customProfiles.isNotEmpty()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.eq_custom_profiles),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
+                    )
+                }
                 items(customProfiles) { profile ->
                     EQProfileItem(
                         profile = profile,
@@ -337,6 +366,40 @@ private fun NoEqualizationItem(
         modifier = Modifier
             .clickable(onClick = onSelected)
             .padding(horizontal = 8.dp) // align with design
+    )
+}
+
+@Composable
+private fun EQPresetItem(
+    preset: SavedEQProfile,
+    isSelected: Boolean,
+    onSelected: () -> Unit
+) {
+    ListItem(
+        content = {
+            Text(
+                text = preset.name,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+            )
+        },
+        supportingContent = {
+            Text(
+                pluralStringResource(
+                    id = R.plurals.band_count,
+                    count = preset.bands.size,
+                    preset.bands.size
+                )
+            )
+        },
+        leadingContent = {
+            RadioButton(
+                selected = isSelected,
+                onClick = onSelected
+            )
+        },
+        modifier = Modifier
+            .clickable(onClick = onSelected)
+            .padding(horizontal = 8.dp)
     )
 }
 

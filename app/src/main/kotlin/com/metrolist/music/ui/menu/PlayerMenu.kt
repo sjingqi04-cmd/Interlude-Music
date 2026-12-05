@@ -11,6 +11,11 @@ import android.media.audiofx.AudioEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.res.Configuration
+import android.database.ContentObserver
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
@@ -50,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -64,7 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -92,7 +98,11 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SpeedDialItem
+import com.metrolist.music.BuildConfig
+import com.metrolist.music.constants.EnableGoogleCastKey
 import com.metrolist.music.ui.component.BottomSheetState
+import com.metrolist.music.ui.component.CastMenuHandle
+import com.metrolist.music.ui.component.CastMenuIcon
 import com.metrolist.music.ui.component.LocalBottomSheetPageState
 import com.metrolist.music.ui.component.ListDialog
 import com.metrolist.music.ui.component.Material3MenuGroup
@@ -117,6 +127,7 @@ fun PlayerMenu(
     onDismiss: () -> Unit,
     isFullScreen: Boolean = false,
     onToggleFullScreen: (() -> Unit)? = null,
+    onShowSleepTimer: (() -> Unit)? = null,
 ) {
     mediaMetadata ?: return
     val navController = LocalNavController.current
@@ -125,7 +136,25 @@ fun PlayerMenu(
     val bottomSheetPageState = LocalBottomSheetPageState.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val currentSong by playerConnection.currentSong.collectAsStateWithLifecycle(initialValue = null)
-    val playerVolume = playerConnection.service.playerVolume.collectAsStateWithLifecycle()
+    // In-app volume, independent of the phone's media volume. The service persists it.
+    val playerVolume by playerConnection.service.playerVolume.collectAsStateWithLifecycle()
+    var systemVolume by remember { mutableFloatStateOf(0f) }
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    DisposableEffect(audioManager) {
+        val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        fun current() = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        systemVolume = current().toFloat() / maxVolume
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                // Ignore the echo of our own change so the slider doesn't snap while dragging.
+                if (Math.round(systemVolume * maxVolume) != current()) {
+                    systemVolume = current().toFloat() / maxVolume
+                }
+            }
+        }
+        context.contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, observer)
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
 
     // Cast state for volume control - safely access castConnectionHandler to prevent crashes
     val castHandler =
@@ -143,6 +172,9 @@ fun PlayerMenu(
     val varispeedMode by rememberPreference(VarispeedKey, defaultValue = false)
     val nmShuffle by playerConnection.shuffleModeEnabled.collectAsStateWithLifecycle()
     val nmRepeat by playerConnection.repeatMode.collectAsStateWithLifecycle()
+    val sleepTimerActive by playerConnection.service.sleepTimerActive.collectAsStateWithLifecycle()
+    val (castEnabled) = rememberPreference(EnableGoogleCastKey, defaultValue = true)
+    val castMenuHandle = remember { CastMenuHandle() }
 
     val librarySong by database.song(mediaMetadata.id).collectAsStateWithLifecycle(initialValue = null)
     val coroutineScope = rememberCoroutineScope()
@@ -288,8 +320,10 @@ fun PlayerMenu(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                // In-app volume: scales the player itself and leaves the phone's media
+                // volume untouched. Casting keeps using the cast device's own volume.
                 VolumeSlider(
-                    value = if (isCasting) castVolume else playerVolume.value,
+                    value = if (isCasting) castVolume else playerVolume,
                     onValueChange = { volume ->
                         if (isCasting) {
                             castHandler?.setVolume(volume)
@@ -440,6 +474,30 @@ fun PlayerMenu(
                         } else {
                             null
                         },
+                        if (onShowSleepTimer != null) {
+                            NewAction(
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.bedtime),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(32.dp),
+                                        tint =
+                                            if (sleepTimerActive) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                    )
+                                },
+                                text = stringResource(R.string.sleep_timer),
+                                onClick = {
+                                    onShowSleepTimer()
+                                    onDismiss()
+                                },
+                            )
+                        } else {
+                            null
+                        },
                         if (onToggleFullScreen != null) {
                             NewAction(
                                 icon = {
@@ -457,9 +515,42 @@ fun PlayerMenu(
                                             },
                                     )
                                 },
-                                text = if (isFullScreen) "Exit fullscreen" else "Fullscreen",
+                                text = stringResource(
+                                    if (isFullScreen) R.string.player_menu_exit_fullscreen else R.string.player_menu_fullscreen,
+                                ),
                                 onClick = {
                                     onToggleFullScreen()
+                                    onDismiss()
+                                },
+                            )
+                        } else {
+                            null
+                        },
+                        if (BuildConfig.CAST_AVAILABLE && castEnabled && !isListenTogetherGuest) {
+                            NewAction(
+                                icon = { CastMenuIcon(handle = castMenuHandle) },
+                                text = stringResource(R.string.google_cast),
+                                onClick = {
+                                    castMenuHandle.open()
+                                    onDismiss()
+                                },
+                            )
+                        } else {
+                            null
+                        },
+                        if (onShowSleepTimer != null && sleepTimerActive) {
+                            NewAction(
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.close),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(32.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                text = stringResource(R.string.sleep_timer_off),
+                                onClick = {
+                                    playerConnection.service.sleepTimer?.clear()
                                     onDismiss()
                                 },
                             )

@@ -76,9 +76,10 @@ class EQProfileRepository @Inject constructor(
                 val loadedProfiles = json.decodeFromString<List<SavedEQProfile>>(profilesJson)
                 _profiles.value = loadedProfiles
 
-                // Load active profile
+                // Load active profile (presets are not persisted, so resolve them too)
                 val activeId = prefs.getString(KEY_ACTIVE_PROFILE_ID, null)
-                _activeProfile.value = loadedProfiles.find { it.id == activeId }
+                _activeProfile.value =
+                    loadedProfiles.find { it.id == activeId } ?: EQPresets.byId(activeId.orEmpty())
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error loading EQ profiles")
@@ -172,7 +173,8 @@ class EQProfileRepository @Inject constructor(
             _activeProfile.value = null
             prefs.edit { remove(KEY_ACTIVE_PROFILE_ID) }
         } else {
-            val profile = currentProfiles.find { it.id == profileId }
+            // Built-in presets are not persisted, so resolve them separately.
+            val profile = currentProfiles.find { it.id == profileId } ?: EQPresets.byId(profileId)
             _activeProfile.value = profile
             prefs.edit { putString(KEY_ACTIVE_PROFILE_ID, profileId) }
         }

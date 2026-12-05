@@ -108,14 +108,9 @@ class App :
             }
 
             launch(Dispatchers.IO) {
-                // 预热共享 HTTP 连接池内核
-                com.metrolist.music.utils.SharedHttpClient.streamClient()
-                var waitedMs = 0
-                while (YouTube.visitorData == null && waitedMs < 3_000) {
-                    delay(100)
-                    waitedMs += 100
-                }
-                runCatching { InnerTubeXPlayer.prewarm() }
+                // 立即并行预热 DNS、HTTP/2 连接池与 InnerTube 播放内核，消除冷启动空等
+                launch { runCatching { com.metrolist.music.utils.SharedHttpClient.prewarmConnections() } }
+                launch { runCatching { InnerTubeXPlayer.prewarm() } }
             }
 
             observeSettingsChanges()

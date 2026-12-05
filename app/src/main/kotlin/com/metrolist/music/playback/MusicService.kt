@@ -148,6 +148,8 @@ import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.MediaSessionConstants
 import com.metrolist.music.constants.MediaSessionConstants.CommandAddToTargetPlaylist
 import com.metrolist.music.constants.MediaSessionConstants.CommandToggleLike
+import com.metrolist.music.constants.MediaSessionConstants.CommandToggleRepeatMode
+import com.metrolist.music.constants.MediaSessionConstants.CommandToggleShuffle
 import com.metrolist.music.constants.MediaSessionConstants.CommandTogglePlaybackMode
 import com.metrolist.music.constants.MediaSessionConstants.CommandToggleStartRadio
 import com.metrolist.music.constants.PauseListenHistoryKey
@@ -218,12 +220,13 @@ import com.metrolist.music.playback.queues.filterExplicit
 import com.metrolist.music.playback.queues.filterVideoSongs
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
 import com.metrolist.music.utils.CoilBitmapLoader
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.NotInterested
 import com.metrolist.music.utils.ScrobbleManager
 import com.metrolist.music.utils.SyncUtils
-import com.metrolist.music.utils.TasteProfile
 import com.metrolist.music.utils.getArtistSeparator
 import com.metrolist.music.utils.joinToArtistString
 import com.metrolist.music.utils.InnerTubeXPlayer
@@ -308,6 +311,9 @@ class MusicService :
 
     @Inject
     lateinit var listenTogetherManager: com.metrolist.music.listentogether.ListenTogetherManager
+
+    @Inject
+    lateinit var streamPrebufferCoordinator: StreamPrebufferCoordinator
 
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -545,19 +551,45 @@ class MusicService :
     private var cachedShufflePlaylistFirst = false
     @Volatile
     private var cachedAutoLoadMore = true
+    @Volatile
+    private var cachedEnableSongCache = true
+    @Volatile
+    private var cachedRememberShuffleAndRepeat = true
+    @Volatile
+    private var cachedPersistShuffleAcrossQueues = true
+    @Volatile
+    private var cachedResumeOnBluetoothConnect = false
+    @Volatile
+    private var cachedPreventDuplicateTracksInQueue = false
+    @Volatile
+    private var cachedSimilarContent = true
+    @Volatile
+    private var cachedSkipSilence = false
+    @Volatile
+    private var cachedSkipSilenceInstant = false
+    @Volatile
+    private var cachedAudioTrackPlaybackParams = true
+    @Volatile
+    private var cachedAudioOffload = false
+    @Volatile
+    private var cachedCrossfadeEnabled = false
+    @Volatile
+    private var cachedAutomixEnabled = false
+    @Volatile
+    private var cachedAutoSkipNextOnError = false
+    @Volatile
+    private var cachedPauseOnMute = false
 
-    // URL cache for stream URLs - class-level so it can be invalidated on errors
-    private val songUrlCache = StreamUrlCache()
-    private val formatEntityCache = java.util.concurrent.ConcurrentHashMap<String, FormatEntity>()
-    private val upcomingPrefetchLimit = kotlinx.coroutines.sync.Semaphore(2)
-    private val upcomingPrefetchInFlight = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    // URL 与格式缓存托管给协调器，与首页推荐预热统一共用同一热缓存与去重池
+    private val songUrlCache get() = streamPrebufferCoordinator.songUrlCache
+    private val formatEntityCache get() = streamPrebufferCoordinator.formatEntityCache
 
     /**
      * 在主线程采集队列中即将播放的最多 [maxUpcomingCount] 首未缓存曲目，
      * 并于后台低并发异步预解析其流 URL 与媒体格式元数据写入 [songUrlCache] 和数据库，
      * 从而实现切歌与自动连播时的零网络解析延迟。
      */
-    private fun scheduleUpcomingStreamPrefetch(maxUpcomingCount: Int = 2) {
+    private fun scheduleUpcomingStreamPrefetch(maxUpcomingCount: Int = 3) {
         if (!::player.isInitialized || player.mediaItemCount <= 1) return
         if (connectivityObserver.networkStatus.value == false) return
         if (!::audioQuality.isInitialized) return
@@ -576,7 +608,8 @@ class MusicService :
         if (currentIndex == C.INDEX_UNSET) return
         val currentId = player.currentMediaItem?.mediaId
 
-        val upcoming = ArrayList<Pair<String, MediaMetadata?>>(maxUpcomingCount)
+        val upcoming = ArrayList<PrebufferCandidate>(maxUpcomingCount)
+        val upcomingCoverUrls = ArrayList<String>(maxUpcomingCount)
         val seen = HashSet<String>(maxUpcomingCount + 1)
         currentId?.let { seen.add(it) }
 
@@ -589,93 +622,38 @@ class MusicService :
             val scheme = item?.localConfiguration?.uri?.scheme
             val isLocalUri = scheme == "content" || scheme == "file"
             if (item != null && !isLocalUri && seen.add(item.mediaId)) {
-                upcoming.add(item.mediaId to item.metadata)
+                val meta = item.metadata
+                upcoming.add(
+                    PrebufferCandidate(
+                        mediaId = item.mediaId,
+                        isExplicit = meta?.explicit,
+                        isUploaded = if (meta?.uploadEntityId != null) true else null,
+                    ),
+                )
+                meta?.thumbnailUrl?.let { upcomingCoverUrls.add(it) }
             }
             cursor = nextIdx
         }
 
         if (upcoming.isEmpty()) return
-        val targetQuality = audioQuality
+        streamPrebufferCoordinator.prebufferUpcoming(
+            candidates = upcoming,
+            audioQuality = audioQuality,
+            enableSongCache = cachedEnableSongCache,
+        )
+        prewarmCovers(upcomingCoverUrls)
+    }
 
-        upcoming.forEach { (mediaId, metadata) ->
-            if (songUrlCache[mediaId] != null) return@forEach
-            if (upcomingPrefetchInFlight[mediaId]?.isActive == true) return@forEach
-
-            lateinit var job: Job
-            job =
-                scope.launch(Dispatchers.IO + SilentHandler) {
-                    try {
-                        val existingFormat =
-                            formatEntityCache[mediaId]
-                                ?: database.format(mediaId).first()?.also { formatEntityCache[mediaId] = it }
-                        val cachedLength = existingFormat?.contentLength?.takeIf { it > 0L }
-                        if (cachedLength != null) {
-                            val fullyCached =
-                                downloadCache.isCached(mediaId, 0, cachedLength) ||
-                                    playerCache.isCached(mediaId, 0, cachedLength)
-                            if (fullyCached) return@launch
-                        }
-
-                        if (songUrlCache[mediaId] != null) return@launch
-                        val song = database.songEntity(mediaId)
-                        if (song?.isLocal == true) return@launch
-
-                        upcomingPrefetchLimit.withPermit {
-                            if (songUrlCache[mediaId] != null) return@withPermit
-                            val cacheGeneration = songUrlCache.generation(mediaId)
-                            val playbackData =
-                                InnerTubeXPlayer.playerResponseForPlayback(
-                                    videoId = mediaId,
-                                    audioQuality = targetQuality,
-                                    connectivityManager = connectivityManager,
-                                    contentHints =
-                                        ContentHints(
-                                            isExplicit = if (metadata != null) metadata.explicit else song?.explicit,
-                                            isUploaded = if (metadata?.uploadEntityId != null) true else song?.isUploaded,
-                                        ),
-                                ).getOrNull() ?: return@withPermit
-
-                            val format = playbackData.format
-                            songUrlCache.put(
-                                mediaId = mediaId,
-                                url = playbackData.streamUrl,
-                                requestHeaders = playbackData.streamHeaders,
-                                clientName = playbackData.streamClient,
-                                expiresInSeconds = playbackData.streamExpiresInSeconds,
-                                requireBoundedRange = playbackData.requireBoundedRange,
-                                rangeChunkSizeBytes = playbackData.rangeChunkSizeBytes,
-                                useRangeChunks = playbackData.useRangeChunks,
-                                expectedGeneration = cacheGeneration,
-                            )
-
-                            val resolvedFormatEntity =
-                                FormatEntity(
-                                    id = mediaId,
-                                    itag = format.itag,
-                                    mimeType = format.mimeType.substringBefore(";").trim(),
-                                    codecs = format.mimeType.substringAfter("codecs=", "").removeSurrounding("\"").trim(),
-                                    bitrate = format.bitrate,
-                                    sampleRate = format.audioSampleRate,
-                                    contentLength = format.contentLength ?: 0L,
-                                    loudnessDb = playbackData.audioConfig?.loudnessDb,
-                                    perceptualLoudnessDb = playbackData.audioConfig?.perceptualLoudnessDb,
-                                    playbackUrl = playbackData.playbackTracking?.videostatsPlaybackUrl?.baseUrl,
-                                )
-                            formatEntityCache[mediaId] = resolvedFormatEntity
-
-                            runCatching {
-                                database.query {
-                                    if (song != null) {
-                                        upsert(resolvedFormatEntity)
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        upcomingPrefetchInFlight.remove(mediaId, job)
-                    }
-                }
-            upcomingPrefetchInFlight[mediaId] = job
+    /**
+     * Fetch the artwork of the next few tracks ahead of time so the player and mini player
+     * show it immediately on a track change instead of flashing a placeholder. Purely a
+     * cache warm-up: failures are ignored and nothing here affects playback.
+     */
+    private fun prewarmCovers(urls: List<String>) {
+        val loader = runCatching { SingletonImageLoader.get(this) }.getOrNull() ?: return
+        urls.distinct().take(3).forEach { url ->
+            // enqueue returns immediately; the image lands in Coil's memory/disk cache.
+            runCatching { loader.enqueue(ImageRequest.Builder(this).data(url).build()) }
         }
     }
 
@@ -768,7 +746,7 @@ class MusicService :
                     } == true
 
                 if (hasBluetooth) {
-                    if (dataStore.get(ResumeOnBluetoothConnectKey, false)) {
+                    if (cachedResumeOnBluetoothConnect) {
                         if (player.playbackState == Player.STATE_READY && !player.isPlaying) {
                             player.play()
                         }
@@ -929,6 +907,29 @@ class MusicService :
             else com.metrolist.music.constants.AudioQuality.entries.find { it.name == value }
         } ?: com.metrolist.music.constants.AudioQuality.AUTO
         playerVolume = MutableStateFlow((startupPrefs!![PlayerVolumeKey] ?: 1f).coerceIn(0f, 1f))
+        startupPrefs?.let { prefs ->
+            cachedPersistentQueue = prefs[PersistentQueueKey] ?: true
+            cachedAutoplay = prefs[AutoplayKey] ?: true
+            cachedDisableLoadMoreWhenRepeatAll = prefs[DisableLoadMoreWhenRepeatAllKey] ?: false
+            cachedHideExplicit = prefs[HideExplicitKey] ?: false
+            cachedHideVideoSongs = prefs[HideVideoSongsKey] ?: false
+            cachedShufflePlaylistFirst = prefs[ShufflePlaylistFirstKey] ?: false
+            cachedAutoLoadMore = prefs[AutoLoadMoreKey] ?: true
+            cachedEnableSongCache = prefs[EnableSongCacheKey] ?: true
+            cachedRememberShuffleAndRepeat = prefs[RememberShuffleAndRepeatKey] ?: true
+            cachedPersistShuffleAcrossQueues = prefs[PersistentShuffleAcrossQueuesKey] ?: true
+            cachedResumeOnBluetoothConnect = prefs[ResumeOnBluetoothConnectKey] ?: false
+            cachedPreventDuplicateTracksInQueue = prefs[PreventDuplicateTracksInQueueKey] ?: false
+            cachedSimilarContent = prefs[SimilarContent] ?: true
+            cachedSkipSilence = prefs[SkipSilenceKey] ?: false
+            cachedSkipSilenceInstant = prefs[SkipSilenceInstantKey] ?: false
+            cachedAudioTrackPlaybackParams = prefs[AudioTrackPlaybackParamsKey] ?: true
+            cachedAudioOffload = prefs[AudioOffload] ?: false
+            cachedCrossfadeEnabled = prefs[CrossfadeEnabledKey] ?: false
+            cachedAutomixEnabled = prefs[com.metrolist.music.constants.AutomixEnabledKey] ?: false
+            cachedAutoSkipNextOnError = prefs[AutoSkipNextOnErrorKey] ?: false
+            cachedPauseOnMute = prefs[PauseOnMute] ?: false
+        }
 
         initializeCast()
 
@@ -1439,6 +1440,24 @@ class MusicService :
         scope.launch {
             dataStore.data.map { it[AutoLoadMoreKey] ?: true }.distinctUntilChanged().collect { cachedAutoLoadMore = it }
         }
+        scope.launch {
+            dataStore.data.collect { prefs ->
+                cachedEnableSongCache = prefs[EnableSongCacheKey] ?: true
+                cachedRememberShuffleAndRepeat = prefs[RememberShuffleAndRepeatKey] ?: true
+                cachedPersistShuffleAcrossQueues = prefs[PersistentShuffleAcrossQueuesKey] ?: true
+                cachedResumeOnBluetoothConnect = prefs[ResumeOnBluetoothConnectKey] ?: false
+                cachedPreventDuplicateTracksInQueue = prefs[PreventDuplicateTracksInQueueKey] ?: false
+                cachedSimilarContent = prefs[SimilarContent] ?: true
+                cachedSkipSilence = prefs[SkipSilenceKey] ?: false
+                cachedSkipSilenceInstant = prefs[SkipSilenceInstantKey] ?: false
+                cachedAudioTrackPlaybackParams = prefs[AudioTrackPlaybackParamsKey] ?: true
+                cachedAudioOffload = prefs[AudioOffload] ?: false
+                cachedCrossfadeEnabled = prefs[CrossfadeEnabledKey] ?: false
+                cachedAutomixEnabled = prefs[com.metrolist.music.constants.AutomixEnabledKey] ?: false
+                cachedAutoSkipNextOnError = prefs[AutoSkipNextOnErrorKey] ?: false
+                cachedPauseOnMute = prefs[PauseOnMute] ?: false
+            }
+        }
         if (startupPrefs!![PersistentQueueKey] ?: true) {
             val queueFile = filesDir.resolve(PERSISTENT_QUEUE_FILE)
             if (queueFile.exists()) {
@@ -1560,12 +1579,8 @@ class MusicService :
             silenceProcessor.instantModeEnabled = skipSilence && instantSkip
             prefs[AudioTrackPlaybackParamsKey] ?: true
         } else {
-            runBlocking {
-                val skipSilence = dataStore.get(SkipSilenceKey, false)
-                val instantSkip = dataStore.get(SkipSilenceInstantKey, false)
-                silenceProcessor.instantModeEnabled = skipSilence && instantSkip
-                dataStore.get(AudioTrackPlaybackParamsKey, true)
-            }
+            silenceProcessor.instantModeEnabled = cachedSkipSilence && cachedSkipSilenceInstant
+            cachedAudioTrackPlaybackParams
         }
 
         var createdPlayer: ExoPlayer? = null
@@ -1577,13 +1592,10 @@ class MusicService :
                 )
                 .setRenderersFactory(createRenderersFactory(normalizationProcessor, eqProcessor, bassProcessor, silenceProcessor, vocalProcessor, mixFxProcessor, useAudioTrackPlaybackParams))
                 .setLoadControl(
-                    // Start playback once ~750ms is buffered (media3's default is 1000ms) so
-                    // first audio is audible a touch sooner. A larger max buffer lets the
-                    // next track keep buffering in the background while the current one
-                    // plays, which removes most of the silence when auto-advancing.
+                    // 首帧首播仅需 200ms 缓冲即可出声，卡顿重缓冲降至 900ms，同时保持 45s-120s 高上限后台稳态缓冲
                     DefaultLoadControl
                         .Builder()
-                        .setBufferDurationsMs(45_000, 120_000, 500, 1_500)
+                        .setBufferDurationsMs(45_000, 120_000, 200, 900)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .build(),
                 )
@@ -1617,12 +1629,9 @@ class MusicService :
             player.skipSilenceEnabled = prefs[SkipSilenceKey] ?: false
         } else {
             player.apply {
-                runBlocking {
-                    val offload = dataStore.get(AudioOffload, false)
-                    val crossfade = dataStore.get(CrossfadeEnabledKey, false) || dataStore.get(com.metrolist.music.constants.AutomixEnabledKey, false)
-                    setOffloadEnabled(if (crossfade) false else offload)
-                    skipSilenceEnabled = dataStore.get(SkipSilenceKey, false)
-                }
+                val crossfade = cachedCrossfadeEnabled || cachedAutomixEnabled
+                setOffloadEnabled(if (crossfade) false else cachedAudioOffload)
+                skipSilenceEnabled = cachedSkipSilence
             }
         }
         player.addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
@@ -1884,8 +1893,36 @@ class MusicService :
                         ),
                     ).setIconResId(if (isLiked == true) R.drawable.ic_heart else R.drawable.ic_heart_outline)
                     .setSessionCommand(CommandToggleLike)
-                    .setSlots(CommandButton.SLOT_OVERFLOW)
                     .setEnabled(currentSong.value != null)
+                    // Explicit slot: without it the like button can displace the system's
+                    // standard prev/next transport slots in the notification.
+                    .setSlots(CommandButton.SLOT_OVERFLOW)
+                    .build(),
+                CommandButton
+                    .Builder()
+                    .setDisplayName(
+                        getString(
+                            when (player.repeatMode) {
+                                REPEAT_MODE_OFF -> R.string.repeat_mode_off
+                                REPEAT_MODE_ONE -> R.string.repeat_mode_one
+                                REPEAT_MODE_ALL -> R.string.repeat_mode_all
+                                else -> throw IllegalStateException()
+                            },
+                        ),
+                    ).setIconResId(
+                        when (player.repeatMode) {
+                            REPEAT_MODE_OFF -> R.drawable.repeat
+                            REPEAT_MODE_ONE -> R.drawable.repeat_one_on
+                            REPEAT_MODE_ALL -> R.drawable.repeat_on
+                            else -> throw IllegalStateException()
+                        },
+                    ).setSessionCommand(CommandToggleRepeatMode)
+                    .build(),
+                CommandButton
+                    .Builder()
+                    .setDisplayName(getString(if (player.shuffleModeEnabled) R.string.action_shuffle_off else R.string.action_shuffle_on))
+                    .setIconResId(if (player.shuffleModeEnabled) R.drawable.shuffle_on else R.drawable.shuffle)
+                    .setSessionCommand(CommandToggleShuffle)
                     .build(),
                 CommandButton
                     .Builder()
@@ -2045,16 +2082,12 @@ class MusicService :
     ): List<MediaItem> =
         withContext(Dispatchers.IO) {
             val blocked = NotInterested.current(this@MusicService)
-            val scores = TasteProfile.artistScores(database, blocked.artists)
-            val tail =
+            // Keep YouTube's similarity order so the queue stays close to the mood of the played song.
+            items.take(keep) +
                 items.drop(keep).filterNot { item ->
                     item.metadata?.let { m ->
                         m.id in blocked.songs || m.artists.any { it.id != null && it.id in blocked.artists }
                     } == true
-                }
-            items.take(keep) +
-                TasteProfile.weightedOrder(tail) { item ->
-                    1.0 + (item.metadata?.artists?.maxOfOrNull { a -> a.id?.let { scores[it] } ?: 0.0 } ?: 0.0)
                 }
         }
 
@@ -2074,8 +2107,8 @@ class MusicService :
 
         currentQueue = queue
         queueTitle = null
-        val rememberShuffleAndRepeat = dataStore.get(RememberShuffleAndRepeatKey, true)
-        val persistShuffleAcrossQueues = dataStore.get(PersistentShuffleAcrossQueuesKey, true)
+        val rememberShuffleAndRepeat = cachedRememberShuffleAndRepeat
+        val persistShuffleAcrossQueues = cachedPersistShuffleAcrossQueues
         if (!persistShuffleAcrossQueues && !rememberShuffleAndRepeat && !restoringQueue) {
             player.shuffleModeEnabled = false
         }
@@ -2090,8 +2123,8 @@ class MusicService :
                 withContext(Dispatchers.IO) {
                     queue
                         .getInitialStatus()
-                        .filterExplicit(dataStore.get(HideExplicitKey, false))
-                        .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
+                        .filterExplicit(cachedHideExplicit)
+                        .filterVideoSongs(cachedHideVideoSongs)
                         .let { status ->
                             if (queue.isRadio) {
                                 status.copy(items = personalizeRadio(status.items, status.mediaItemIndex + 1))
@@ -2135,7 +2168,7 @@ class MusicService :
             }
 
             if (player.shuffleModeEnabled) {
-                val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
+                val shufflePlaylistFirst = cachedShufflePlaylistFirst
                 applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
             }
             scheduleUpcomingStreamPrefetch()
@@ -2174,8 +2207,8 @@ class MusicService :
                     withContext(Dispatchers.IO) {
                         radioQueue
                             .getInitialStatus()
-                            .filterExplicit(dataStore.get(HideExplicitKey, false))
-                            .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
+                            .filterExplicit(cachedHideExplicit)
+                            .filterVideoSongs(cachedHideVideoSongs)
                     }
 
                 if (initialStatus.title != null) {
@@ -2198,7 +2231,7 @@ class MusicService :
 
                     player.addMediaItems(currentIndex + 1, radioItems)
                     if (player.shuffleModeEnabled) {
-                        val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
+                        val shufflePlaylistFirst = cachedShufflePlaylistFirst
                         applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
                     }
                 }
@@ -2248,8 +2281,8 @@ class MusicService :
     }
 
     fun getAutomix(playlistId: String) {
-        if (dataStore.get(SimilarContent, true) &&
-            !(dataStore.get(DisableLoadMoreWhenRepeatAllKey, false) && player.repeatMode == REPEAT_MODE_ALL)
+        if (cachedSimilarContent &&
+            !(cachedDisableLoadMoreWhenRepeatAll && player.repeatMode == REPEAT_MODE_ALL)
         ) {
             scope.launch(SilentHandler) {
                 try {
@@ -2358,7 +2391,7 @@ class MusicService :
             return
         }
 
-        if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
+        if (cachedPreventDuplicateTracksInQueue) {
             val itemIds = items.map { it.mediaId }.toSet()
             val indicesToRemove = mutableListOf<Int>()
             val currentIndex = player.currentMediaItemIndex
@@ -2442,7 +2475,7 @@ class MusicService :
     }
 
     fun addToQueue(items: List<MediaItem>) {
-        if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
+        if (cachedPreventDuplicateTracksInQueue) {
             val itemIds = items.map { it.mediaId }.toSet()
             val indicesToRemove = mutableListOf<Int>()
             val currentIndex = player.currentMediaItemIndex
@@ -2461,7 +2494,7 @@ class MusicService :
 
         player.addMediaItems(items)
         if (player.shuffleModeEnabled) {
-            val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
+            val shufflePlaylistFirst = cachedShufflePlaylistFirst
             applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
         }
         player.prepare()
@@ -3005,6 +3038,7 @@ class MusicService :
     override fun onPlaybackStateChanged(
         @Player.State playbackState: Int,
     ) {
+        streamPrebufferCoordinator.setPrimaryBuffering(playbackState == Player.STATE_BUFFERING)
         updateInitialBufferRecovery(playbackState)
 
         if (playbackState == Player.STATE_ENDED) {
@@ -3208,14 +3242,14 @@ class MusicService :
         if (shuffleModeEnabled) {
             if (player.mediaItemCount == 0) return
 
-            val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
+            val shufflePlaylistFirst = cachedShufflePlaylistFirst
             val currentIndex = player.currentMediaItemIndex
             val totalCount = player.mediaItemCount
 
             applyShuffleOrder(currentIndex, totalCount, shufflePlaylistFirst)
         }
 
-        if (dataStore.get(RememberShuffleAndRepeatKey, true)) {
+        if (cachedRememberShuffleAndRepeat) {
             scope.launch {
                 safeDataStoreEdit { settings ->
                     settings[ShuffleModeKey] = shuffleModeEnabled
@@ -3500,7 +3534,7 @@ class MusicService :
             }
         }
 
-        if (dataStore.get(AutoSkipNextOnErrorKey, false)) {
+        if (cachedAutoSkipNextOnError) {
             Timber.tag(TAG).d("Auto-skipping to next track due to unrecoverable error")
             skipOnError()
         } else {
@@ -3843,8 +3877,8 @@ class MusicService :
      * Handles final failure when all recovery attempts have been exhausted.
      */
     private fun handleFinalFailure() {
-        val autoSkipOnError = dataStore.get(AutoSkipNextOnErrorKey, false)
-        val autoplay = dataStore.get(AutoplayKey, true)
+        val autoSkipOnError = cachedAutoSkipNextOnError
+        val autoplay = cachedAutoplay
         val canAdvance = player.hasNextMediaItem()
 
         if (autoSkipOnError || (autoplay && canAdvance)) {
@@ -3861,7 +3895,7 @@ class MusicService :
         muted: Boolean,
     ) {
         super.onDeviceVolumeChanged(volume, muted)
-        val pauseOnMute = dataStore.get(PauseOnMute, false)
+        val pauseOnMute = cachedPauseOnMute
 
         if ((volume == 0 || muted) && pauseOnMute) {
             if (player.isPlaying) {
@@ -4264,7 +4298,7 @@ class MusicService :
             val shouldBypassCache = bypassCacheForQualityChange.contains(mediaId)
 
             if (!shouldBypassCache) {
-                val usePlayerCache = dataStore.get(EnableSongCacheKey, true)
+                val usePlayerCache = cachedEnableSongCache
 
                 val contentLength = storedFormat?.contentLength
                 val requiredLength =
@@ -4734,6 +4768,7 @@ class MusicService :
         isRunning = false
 
         if (!::player.isInitialized) {
+            streamPrebufferCoordinator.release()
             try {
                 scope.cancel()
             } catch (_: Exception) {
@@ -4756,7 +4791,7 @@ class MusicService :
         }
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         castConnectionHandler?.release()
-        if (dataStore.get(PersistentQueueKey, true)) {
+        if (cachedPersistentQueue) {
             saveQueueToDisk()
             savePlayerStateToDisk()
         }
@@ -4772,6 +4807,7 @@ class MusicService :
         closeAudioEffectSession()
         mediaLibrarySessionCallback.release()
         mediaSession?.release()
+        streamPrebufferCoordinator.release()
         crossfadeMessage?.cancel()
         crossfadeMessage = null
         crossfadeJob?.cancel()
@@ -5987,7 +6023,7 @@ class MusicService :
         automixEasing = false
 
         if (shuffleModeEnabled) {
-            val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
+            val shufflePlaylistFirst = cachedShufflePlaylistFirst
             applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
         }
     }

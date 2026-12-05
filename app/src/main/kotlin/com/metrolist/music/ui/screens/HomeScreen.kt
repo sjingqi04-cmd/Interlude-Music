@@ -56,6 +56,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.carousel.CarouselItemDrawInfo
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -65,8 +66,10 @@ import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,14 +78,23 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -146,6 +158,7 @@ import com.metrolist.music.ui.component.RandomizeGridItem
 import com.metrolist.music.ui.component.SongGridItem
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.SpeedDialGridItem
+import com.metrolist.music.ui.component.sampleCoverEdgeColors
 import com.metrolist.music.ui.component.YouTubeGridItem
 import com.metrolist.music.ui.component.YouTubeListItem
 import com.metrolist.music.ui.component.shimmer.GridItemPlaceHolder
@@ -166,7 +179,13 @@ import com.metrolist.music.utils.ArtistNameAliases
 import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
+import com.metrolist.music.constants.DefaultSpeedDialGlowBlur
+import com.metrolist.music.constants.DefaultSpeedDialGlowSpread
 import com.metrolist.music.constants.SpeedDialCarouselOutlineKey
+import com.metrolist.music.constants.SpeedDialGlowBlurKey
+import com.metrolist.music.constants.SpeedDialGlowKey
+import com.metrolist.music.constants.SpeedDialGlowSpreadKey
+import com.metrolist.music.ui.component.drawSpeedDialGlow
 import com.metrolist.music.viewmodels.CommunityPlaylistItem
 import com.metrolist.music.viewmodels.HomeViewModel
 import kotlinx.coroutines.Dispatchers
@@ -654,6 +673,68 @@ fun DailyDiscoverCard(
     }
 }
 
+/**
+ * The visible card in this node's own coordinates. The carousel's mask is in the coordinates of the whole item,
+ * and the card sits [insetPx] in from the item's left edge, so the mask is shifted back by that much.
+ */
+private fun CarouselItemDrawInfo.cardRect(
+    size: androidx.compose.ui.geometry.Size,
+    insetPx: Float,
+): androidx.compose.ui.geometry.Rect =
+    androidx.compose.ui.geometry.Rect(maskRect.left - insetPx, 0f, maskRect.right - insetPx, size.height)
+        .intersect(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height))
+
+/** Like the carousel's own maskClip, but for a card inset from its item's edges (see [cardRect]). */
+@Composable
+internal fun Modifier.insetMaskClip(
+    drawInfo: CarouselItemDrawInfo,
+    shape: androidx.compose.ui.graphics.Shape,
+    inset: Dp,
+): Modifier {
+    val density = LocalDensity.current
+    val clipShape =
+        remember(drawInfo, shape, inset, density) {
+            androidx.compose.foundation.shape.GenericShape { size, direction ->
+                val rect = drawInfo.cardRect(size, with(density) { inset.toPx() })
+                if (rect.width <= 0f || rect.height <= 0f) return@GenericShape
+                addOutline(shape.createOutline(rect.size, direction, density))
+                translate(androidx.compose.ui.geometry.Offset(rect.left, rect.top))
+            }
+        }
+    return clip(clipShape)
+}
+
+/**
+ * Soft blurred halo around the card's edge, like ambient light spilling out from behind it.
+ * [edgeColors] are the cover's colours round its edge (see sampleCoverEdgeColors); until they load it uses [fallback].
+ * The glow follows the carousel's mask around the card, and grows from faint to full as the card grows
+ * from collapsed to its full size while scrolling.
+ */
+internal fun Modifier.ambientGlow(
+    edgeColors: List<Color>?,
+    fallback: Color,
+    drawInfo: CarouselItemDrawInfo,
+    inset: Dp,
+    radius: Dp = 14.dp,
+    spread: Dp = 0.dp,
+    cornerRadius: Dp = 28.dp,
+): Modifier =
+    drawBehind {
+        val span = drawInfo.maxSize - drawInfo.minSize
+        val growth = if (span > 0f) ((drawInfo.size - drawInfo.minSize) / span).coerceIn(0f, 1f) else 1f
+        val strength = 0.1f + 0.9f * growth
+        val card = drawInfo.cardRect(size, inset.toPx())
+        drawSpeedDialGlow(
+            card = card,
+            edgeColors = edgeColors,
+            fallback = fallback,
+            strength = strength,
+            blurPx = radius.toPx() * (0.5f + 0.5f * growth),
+            spreadPx = spread.toPx(),
+            cornerPx = minOf(cornerRadius.toPx(), card.width / 2f),
+        )
+    }
+
 @Composable
 fun SpeedDialCarouselCard(
     item: YTItem,
@@ -664,7 +745,32 @@ fun SpeedDialCarouselCard(
 ) {
     val artistNameAliases = LocalArtistNameAliases.current
     val song = item as? SongItem
+    val andStr = stringResource(R.string.and)
 
+    SpeedDialCard(
+        title = item.title,
+        subtitle = song?.artists
+            ?.joinToArtistString(" $andStr ") {
+                ArtistNameAliases.resolve(artistNameAliases, it.id, it.name)
+            }.orEmpty(),
+        thumbnail = item.thumbnail,
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier,
+        showOutline = showOutline,
+    )
+}
+
+@Composable
+fun SpeedDialCard(
+    title: String,
+    subtitle: String,
+    thumbnail: String?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    showOutline: Boolean = true,
+) {
     Card(
         modifier = modifier
             .fillMaxSize()
@@ -685,7 +791,7 @@ fun SpeedDialCarouselCard(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
-                    .data(item.thumbnail?.resize(1080, 1080))
+                    .data(thumbnail?.resize(1080, 1080))
                     .crossfade(true)
                     .build(),
                 contentDescription = null,
@@ -718,15 +824,12 @@ fun SpeedDialCarouselCard(
                     Spacer(Modifier)
                     Column {
                         Text(
-                            text = item.title,
+                            text = title,
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                         )
                         Text(
-                            text = song?.artists
-                                ?.joinToArtistString(" ${stringResource(R.string.and)} ") {
-                                    ArtistNameAliases.resolve(artistNameAliases, it.id, it.name)
-                                }.orEmpty(),
+                            text = subtitle,
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White.copy(alpha = 0.7f),
                             maxLines = 1,
@@ -753,6 +856,8 @@ fun HomeScreen(
     val playerConnection = LocalPlayerConnection.current ?: return
     val haptic = LocalHapticFeedback.current
     val listenTogetherManager = LocalListenTogetherManager.current
+    // Accumulates so each tap of "换一批" spins the icon a further turn.
+    var shuffleRotation by remember { mutableFloatStateOf(0f) }
     val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
 
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
@@ -801,6 +906,9 @@ fun HomeScreen(
     val innerTubeCookie by rememberPreference(InnerTubeCookieKey, "")
     val (randomizeHomeOrder) = rememberPreference(RandomizeHomeOrderKey, false)
     val (speedDialCarouselOutline) = rememberPreference(SpeedDialCarouselOutlineKey, false)
+    val (speedDialGlow) = rememberPreference(SpeedDialGlowKey, true)
+    val (speedDialGlowSpread) = rememberPreference(SpeedDialGlowSpreadKey, DefaultSpeedDialGlowSpread)
+    val (speedDialGlowBlur) = rememberPreference(SpeedDialGlowBlurKey, DefaultSpeedDialGlowBlur)
     val autoRadioQueue by rememberPreference(AutoRadioQueueKey, defaultValue = true)
 
     LaunchedEffect(Unit) { viewModel.loadHomeData() }
@@ -1607,29 +1715,50 @@ fun HomeScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(360.dp)
-                                            .padding(horizontal = 16.dp),
+                                            .height(368.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         HorizontalMultiBrowseCarousel(
                                             state = carouselState,
-                                            preferredItemWidth = 320.dp,
-                                            itemSpacing = 16.dp,
+                                            // Each card is inset 16 dp inside its item (see below), so the item is 32 dp wider
+                                            preferredItemWidth = 352.dp,
+                                            itemSpacing = 0.dp,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(340.dp),
+                                                .height(368.dp),
                                         ) { i ->
                                             val item = items[i]
                                             val isPinned by database.speedDialDao
                                                 .isPinned(item.id)
                                                 .collectAsStateWithLifecycle(initialValue = false)
+                                            val glowContext = LocalContext.current
+                                            val glowColors by produceState<List<Color>?>(null, item.thumbnail) {
+                                                value = item.thumbnail?.resize(200, 200)?.let { sampleCoverEdgeColors(glowContext, it) }
+                                            }
 
                                             SpeedDialCarouselCard(
                                                 item = item,
                                                 showOutline = speedDialCarouselOutline,
+                                                // The padding keeps the card off the screen edge and leaves room for the glow,
+                                                // which the carousel would otherwise clip
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .maskClip(MaterialTheme.shapes.extraLarge),
+                                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                                    .then(
+                                                        if (speedDialGlow) {
+                                                            Modifier.ambientGlow(
+                                                                glowColors,
+                                                                MaterialTheme.colorScheme.primary,
+                                                                carouselItemDrawInfo,
+                                                                16.dp,
+                                                                radius = speedDialGlowBlur.dp,
+                                                                spread = speedDialGlowSpread.dp,
+                                                            )
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    )
+                                                    .insetMaskClip(carouselItemDrawInfo, MaterialTheme.shapes.extraLarge, 16.dp),
                                                 onClick = {
                                                     when (item) {
                                                         is SongItem -> {
@@ -1760,6 +1889,27 @@ fun HomeScreen(
                                             } else {
                                                 null
                                             },
+                                        trailingContent = {
+                                            // Spins once per tap so the refresh is visible even
+                                            // while the new list is still being computed.
+                                            val rotation by animateFloatAsState(
+                                                targetValue = shuffleRotation,
+                                                animationSpec = tween(450, easing = FastOutSlowInEasing),
+                                                label = "quickPicksShuffle",
+                                            )
+                                            IconButton(onClick = {
+                                                shuffleRotation += 360f
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                viewModel.shuffleQuickPicks()
+                                            }) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.refresh),
+                                                    contentDescription = stringResource(R.string.quick_picks_refresh),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.graphicsLayer { rotationZ = rotation },
+                                                )
+                                            }
+                                        },
                                     )
                                 }
 

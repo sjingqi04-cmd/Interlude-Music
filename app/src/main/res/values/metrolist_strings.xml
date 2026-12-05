@@ -159,6 +159,7 @@
     <string name="auto_scroll">Re-sync</string>
     <string name="slim">Slim</string>
     <string name="force_bottom_navbar">Force bottom navigation bar</string>
+    <string name="force_portrait_ui">Force portrait UI</string>
     <string name="slim_navbar">Slim bottom navigation bar</string>
     <string name="auto_playlists">Auto playlists</string>
     <string name="show_liked_playlist">Show Liked playlist</string>
@@ -376,6 +377,10 @@
     <string name="lyrics_offset">Lyrics offset</string>
 
     <!-- Material 3 Settings Sections -->
+    <string name="settings_section_accounts">Accounts</string>
+    <string name="account_not_logged_in">Not logged in</string>
+    <string name="login_with_token">Login with token</string>
+    <string name="integrations_summary">Discord, Last.fm</string>
     <string name="settings_section_ui">Interface</string>
     <string name="settings_section_privacy">Privacy &amp; Security</string>
     <string name="settings_section_player_content">Player &amp; Content</string>
@@ -392,6 +397,11 @@
     <string name="update_downloading">Downloading update…</string>
     <string name="update_download_failed">Couldn\'t download the update. Opening the releases page instead.</string>
     <string name="update_allow_install">Allow installing updates from Interlude Music, then tap update again.</string>
+    <string name="update_permission_title">Allow Interlude Music to install updates</string>
+    <string name="update_permission_message">Android only lets an app install other apps if you allow it. On the next screen, turn on \"Allow from this source\" for Interlude Music, then press back. The update will start downloading automatically.</string>
+    <string name="update_permission_open">Open settings</string>
+    <string name="update_download_progress">%1$s of %2$s · %3$d%%</string>
+    <string name="update_download_progress_unknown">%1$s downloaded</string>
     <string name="update_ready_title">Update ready</string>
     <string name="update_ready_message">Tap to install the new version.</string>
     <string name="update_channel_name">App updates</string>
@@ -465,6 +475,8 @@
     <string name="mini_player">Mini-player</string>
     <string name="mini_player_background_style">Mini-player background style</string>
     <string name="transparent">Transparent</string>
+    <string name="frosted_glass">Frosted glass</string>
+    <string name="mini_player_corner_radius">Mini-player corner radius</string>
     <string name="mini_player_background_not_available">Unavailable when the new mini-player design is disabled</string>
     <string name="cache_size_warning_title">Hold on!</string>
     <string name="cache_size_warning_message">The limit you\'ve chosen (%1$s) is smaller than what the app is currently using. Continuing may cause some cached %2$s to be removed. Proceed anyway?</string>
@@ -515,6 +527,9 @@
     <string name="system_equalizer">System equalizer</string>
     <string name="system_equalizer_desc">Open Android\'s built-in equalizer</string>
     <string name="eq_disabled">Disabled</string>
+    <string name="quick_picks_refresh">Show a different set of songs</string>
+    <string name="eq_presets">Presets</string>
+    <string name="eq_custom_profiles">Your profiles</string>
     <string name="eq_wizard">AutoEQ Wizard</string>
     <string name="eq_download_db">Download AutoEQ database (17 MB)</string>
     <string name="eq_downloading">Downloading…</string>
@@ -816,6 +831,7 @@
 
     <string name="recently_converted">Recently converted</string>
     <string name="recently_played">Recently Played</string>
+    <string name="suggestions">Suggestions</string>
     <string name="column_label">Column %d</string>
 
     <string name="discord_connect_description">Sign in with Discord to share what you\'re listening to</string>
@@ -856,6 +872,12 @@
     <string name="discord_status_idle">Idle</string>
     <string name="discord_status_dnd">Do Not Disturb</string>
     <string name="speed_dial">Speed dial</string>
+    <string name="customize_speed_dial">Customize Speed Dial</string>
+    <string name="customize_speed_dial_desc">Glow and outline of the Speed Dial cards</string>
+    <string name="speed_dial_glow">Glow</string>
+    <string name="speed_dial_glow_spread">Glow spread</string>
+    <string name="speed_dial_glow_blur">Glow blur</string>
+    <string name="speed_dial_outline">Outline</string>
     <string name="pin_to_speed_dial">Pin to speed dial</string>
     <string name="unpin_from_speed_dial">Unpin from speed dial</string>
     <string name="pin">Pin</string>
@@ -1086,6 +1108,12 @@
     <string name="smooth_skip_exit_fx_desc">Adds an echo tail to the song leaving when the beats of the two songs are not matched</string>
     <string name="smooth_skip_configuration">Smooth Skip Configuration</string>
     <string name="smooth_skip_configuration_desc">Duration, tempo matching, bass swap and vocal muting</string>
+    <string name="audio_quality_opus">Opus (WebM)</string>
+    <string name="audio_quality_aac">AAC (M4A)</string>
+    <string name="force_dynamic_color">Force exact colour</string>
+    <string name="force_dynamic_color_desc">Use the song\'s real colour for the theme instead of the closest muted Material 3 shade. Very strong colours are softened to a lighter shade</string>
+    <string name="soft_icons">Soft icons</string>
+    <string name="soft_icons_desc">Use rounded Material Symbols icons across the app. Turn off for the original icon style</string>
     <string name="frosted_glass_ui">Frosted Glass UI</string>
     <string name="frosted_glass_ui_desc">Frosted glass bars, menus, dialogs and player. Turn off for the default look</string>
     <string name="global_frosted_glass_blur_level">Global frosted glass blur level</string>
@@ -1125,6 +1153,7 @@
     <string name="time_capsule_notification_one_year">A year ago you were listening to %1$s</string>
     <string name="time_capsule_notification_years">%1$d years ago you were listening to %2$s</string>
     <string name="audio_output_find_bluetooth">Find Bluetooth devices</string>
+    <string name="audio_output_turn_on_bluetooth">Turn on Bluetooth</string>
     <string name="audio_output_connecting">Connecting…</string>
     <string name="audio_output_connect_failed">Couldn\'t connect. Try Find Bluetooth devices.</string>
     <string name="spotify_canvas_paste_cookie">Paste cookie</string>
@@ -1148,15 +1177,15 @@
     <string name="sleep_timer_running">Timer running · %1$s left</string>
     <string name="sleep_timer_not_running">Timer is off</string>
 
-    <!-- Locate the currently playing song inside a playlist -->
-    <string name="locate_playing_song">Locate playing song</string>
-    <string name="playing_song_not_in_playlist">The playing song isn\'t in this playlist</string>
-
     <!-- Built-in lyrics translation (no API key required) -->
     <string name="ai_provider_builtin">Built-in (free)</string>
     <string name="ai_provider_builtin_help">Free translation works out of the box, with no API key. You can optionally add your own key below for higher quality.</string>
     <string name="ai_credentials_optional">Optional: your own API key</string>
     <string name="ai_error_translation_unavailable">Built-in translation is unavailable. Try again later or set an API key.</string>
+
+    <!-- Locate the currently playing song inside a playlist -->
+    <string name="locate_playing_song">Locate playing song</string>
+    <string name="playing_song_not_in_playlist">The playing song isn\'t in this playlist</string>
 
     <!-- Floating recognizer: microphone vs. internal playback capture -->
     <string name="recognition_source_microphone">Microphone</string>
@@ -1164,6 +1193,13 @@
     <string name="recognition_error_no_projection">Allow screen capture to recognize audio playing on this phone.</string>
     <string name="recognition_error_playback_unsupported">Recognizing internal audio needs Android 10 or newer.</string>
     <string name="recognition_error_silent_capture">No audio captured. The app playing music may not allow internal recording.</string>
+    <string name="recognition_error_timeout">Recognition timed out. Check your network or proxy settings and try again.</string>
+    <string name="recognition_error_network">Network error during recognition. Check your network or proxy settings and try again.</string>
+    <string name="recognition_error_insufficient_audio">Audio signal too quiet or unclear to identify. Please turn up the volume and try again.</string>
+    <string name="recognition_error_permission">Microphone permission is required to recognize music.</string>
+    <string name="recognition_no_match_detail">No match found. Try getting closer to the music or turning up the volume.</string>
+    <string name="player_menu_fullscreen">Fullscreen</string>
+    <string name="player_menu_exit_fullscreen">Exit fullscreen</string>
     <string name="recognition_overlay">Floating recognizer</string>
     <string name="recognition_overlay_move">Drag to move</string>
     <string name="recognition_overlay_permission">Allow \"Display over other apps\" for Interlude Music, then tap again.</string>
@@ -1225,6 +1261,7 @@
     <string name="appearance_player_style_default">Default</string>
     <string name="appearance_player_style_full_art">Full Art</string>
     <string name="appearance_player_style_immersive">Immersive</string>
+    <string name="appearance_player_style_minimal">Minimal</string>
     <string name="appearance_lyrics_fade_in">Lyrics fade in duration</string>
     <string name="appearance_lyrics_fade_out">Lyrics fade out duration</string>
     <string name="appearance_speed_dial_carousel_outline">Speed dial carousel outline</string>

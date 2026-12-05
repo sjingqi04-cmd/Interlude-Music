@@ -56,7 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,14 +74,17 @@ import com.metrolist.music.constants.DefaultOpenTabKey
 import com.metrolist.music.constants.DensityScale
 import com.metrolist.music.constants.DensityScaleKey
 import com.metrolist.music.constants.DynamicThemeKey
+import com.metrolist.music.constants.ForceDynamicColorKey
 
 import com.metrolist.music.constants.EnableHighRefreshRateKey
 import com.metrolist.music.constants.EnableLandscapeScalingKey
 import com.metrolist.music.constants.ForceBottomNavBarKey
+import com.metrolist.music.constants.ForcePortraitUiKey
 import com.metrolist.music.constants.GridItemSize
 import com.metrolist.music.constants.GridItemsSizeKey
 import com.metrolist.music.constants.HidePlayerThumbnailKey
 import com.metrolist.music.constants.HideStatusBarOnFullscreenKey
+import com.metrolist.music.constants.SoftIconsKey
 import com.metrolist.music.constants.LibraryFilter
 import com.metrolist.music.constants.ListenTogetherInTopBarKey
 import com.metrolist.music.constants.LyricsAnimationStyle
@@ -96,6 +99,8 @@ import com.metrolist.music.constants.LyricsFadeInDurationKey
 import com.metrolist.music.constants.LyricsFadeOutDurationKey
 import com.metrolist.music.constants.MiniPlayerBackgroundStyle
 import com.metrolist.music.constants.MiniPlayerBackgroundStyleKey
+import com.metrolist.music.constants.DefaultMiniPlayerCornerRadius
+import com.metrolist.music.constants.MiniPlayerCornerRadiusKey
 import com.metrolist.music.constants.PlayerBackgroundStyle
 import com.metrolist.music.constants.PlayerBackgroundStyleKey
 import com.metrolist.music.constants.PlayerButtonsStyle
@@ -158,6 +163,12 @@ fun AppearanceSettings(
             defaultValue = true,
         )
 
+    val (forceDynamicColor, onForceDynamicColorChange) =
+        rememberPreference(
+            ForceDynamicColorKey,
+            defaultValue = false,
+        )
+
     val (enableHighRefreshRate, onEnableHighRefreshRateChange) =
         rememberPreference(
             EnableHighRefreshRateKey,
@@ -188,6 +199,13 @@ fun AppearanceSettings(
         }
 
     var showMiniPlayerBackgroundDialog by rememberSaveable { mutableStateOf(false) }
+
+    val (miniPlayerCornerRadius, onMiniPlayerCornerRadiusChange) =
+        rememberPreference(
+            MiniPlayerCornerRadiusKey,
+            defaultValue = DefaultMiniPlayerCornerRadius,
+        )
+    var showMiniPlayerCornerRadiusDialog by rememberSaveable { mutableStateOf(false) }
 
     val (hidePlayerThumbnail, onHidePlayerThumbnailChange) =
         rememberPreference(
@@ -227,6 +245,8 @@ fun AppearanceSettings(
         )
     val isFullArtStyle = playerStyle == PlayerStyle.FULLART
     val isImmersiveStyle = playerStyle == PlayerStyle.SPOTIFY
+    // Minimal has its own buttons and seek bar, so their options are left out while it is selected.
+    val isMinimalStyle = playerStyle == PlayerStyle.MINIMAL
     val (canvasEnabled, onCanvasEnabledChange) = rememberPreference(CanvasEnabledKey, defaultValue = true)
     val (canvasSource, onCanvasSourceChange) = rememberEnumPreference(CanvasSourceKey, defaultValue = CanvasSource.ALL)
     var showCanvasSourceDialog by rememberSaveable { mutableStateOf(false) }
@@ -272,6 +292,7 @@ fun AppearanceSettings(
             HideStatusBarOnFullscreenKey,
             defaultValue = false,
         )
+    val (softIcons, onSoftIconsChange) = rememberPreference(SoftIconsKey, defaultValue = true)
     val (respectAgentPositioning, onRespectAgentPositioningChange) = rememberPreference(RespectAgentPositioningKey, defaultValue = true)
 
     val (lyricsGlowEffect, onLyricsGlowEffectChange) = rememberPreference(LyricsGlowEffectKey, defaultValue = false)
@@ -321,6 +342,11 @@ fun AppearanceSettings(
     val (forceBottomNav, onForceBottomNavChange) =
         rememberPreference(
             ForceBottomNavBarKey,
+            defaultValue = false,
+        )
+    val (forcePortraitUi, onForcePortraitUiChange) =
+        rememberPreference(
+            ForcePortraitUiKey,
             defaultValue = false,
         )
     val (slimNav, onSlimNavChange) =
@@ -808,6 +834,51 @@ fun AppearanceSettings(
         }
     }
 
+    if (showMiniPlayerCornerRadiusDialog) {
+        var tempRadius by remember { mutableFloatStateOf(miniPlayerCornerRadius) }
+
+        DefaultDialog(
+            onDismiss = { showMiniPlayerCornerRadiusDialog = false },
+            buttons = {
+                TextButton(onClick = { tempRadius = DefaultMiniPlayerCornerRadius }) {
+                    Text(stringResource(R.string.reset))
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(onClick = { showMiniPlayerCornerRadiusDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+                TextButton(onClick = {
+                    onMiniPlayerCornerRadiusChange(tempRadius.roundToInt().toFloat())
+                    showMiniPlayerCornerRadiusDialog = false
+                }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(16.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.mini_player_corner_radius),
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(bottom = 16.dp),
+                )
+                Text(
+                    text = "${tempRadius.roundToInt()} dp",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(bottom = 16.dp),
+                )
+                Slider(
+                    value = tempRadius,
+                    onValueChange = { tempRadius = it },
+                    valueRange = 0f..32f,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+
     if (showFrostedBlurLevelDialog) {
         var tempGlobalBlur by remember { mutableFloatStateOf(frostedBlurLevel) }
 
@@ -1001,6 +1072,7 @@ fun AppearanceSettings(
                         PlayerStyle.DEFAULT -> R.string.appearance_player_style_default
                         PlayerStyle.FULLART -> R.string.appearance_player_style_full_art
                         PlayerStyle.SPOTIFY -> R.string.appearance_player_style_immersive
+                        PlayerStyle.MINIMAL -> R.string.appearance_player_style_minimal
                     },
                 )
             },
@@ -1086,6 +1158,7 @@ fun AppearanceSettings(
                     MiniPlayerBackgroundStyle.BLUR -> stringResource(R.string.player_background_blur)
                     MiniPlayerBackgroundStyle.GRADIENT -> stringResource(R.string.gradient)
                     MiniPlayerBackgroundStyle.PURE_BLACK -> stringResource(R.string.pure_black)
+                    MiniPlayerBackgroundStyle.FROSTED_GLASS -> stringResource(R.string.frosted_glass)
                 }
             },
         )
@@ -1466,8 +1539,7 @@ fun AppearanceSettings(
                             onClick = { onEnableLandscapeScalingChange(!enableLandscapeScaling) },
                         ),
                     )
-                    // Only show dynamic theme option when using the default/dynamic color
-                    // When a custom color is selected, dynamic theme is automatically disabled
+                    // 使用默认/动态配色时在外观设置主页直接提供动态取色开关，方便老用户操作
                     if (!isUsingCustomColor) {
                         add(
                             Material3SettingsItem(
@@ -1500,6 +1572,15 @@ fun AppearanceSettings(
                             title = { Text(stringResource(R.string.theme)) },
                             description = { Text(stringResource(R.string.theme_desc)) },
                             onClick = { navController.navigate("settings/appearance/theme") },
+                        ),
+                    )
+
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.speed),
+                            title = { Text(stringResource(R.string.customize_speed_dial)) },
+                            description = { Text(stringResource(R.string.customize_speed_dial_desc)) },
+                            onClick = { navController.navigate("settings/appearance/speed_dial") },
                         ),
                     )
                     add(
@@ -1607,10 +1688,19 @@ fun AppearanceSettings(
                                             MiniPlayerBackgroundStyle.BLUR -> stringResource(R.string.player_background_blur)
                                             MiniPlayerBackgroundStyle.GRADIENT -> stringResource(R.string.gradient)
                                             MiniPlayerBackgroundStyle.PURE_BLACK -> stringResource(R.string.pure_black)
+                                            MiniPlayerBackgroundStyle.FROSTED_GLASS -> stringResource(R.string.frosted_glass)
                                         },
                                 )
                             },
                             onClick = { showMiniPlayerBackgroundDialog = true },
+                        ),
+                    )
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.gradient),
+                            title = { Text(text = stringResource(R.string.mini_player_corner_radius)) },
+                            description = { Text("${miniPlayerCornerRadius.roundToInt()} dp") },
+                            onClick = { showMiniPlayerCornerRadiusDialog = true },
                         ),
                     )
                 },
@@ -1625,6 +1715,23 @@ fun AppearanceSettings(
             items =
                 listOfNotNull(
                     Material3SettingsItem(
+                        icon = painterResource(R.drawable.palette),
+                        title = { Text(stringResource(R.string.appearance_player_style)) },
+                        description = {
+                            Text(
+                                stringResource(
+                                    when (playerStyle) {
+                                        PlayerStyle.DEFAULT -> R.string.appearance_player_style_default
+                                        PlayerStyle.FULLART -> R.string.appearance_player_style_full_art
+                                        PlayerStyle.SPOTIFY -> R.string.appearance_player_style_immersive
+                                        PlayerStyle.MINIMAL -> R.string.appearance_player_style_minimal
+                                    },
+                                ),
+                            )
+                        },
+                        onClick = { showPlayerStyleDialog = true },
+                    ),
+                    Material3SettingsItem(
                         icon = painterResource(R.drawable.gradient),
                         title = { Text(stringResource(R.string.player_background_style)) },
                         description = {
@@ -1637,8 +1744,8 @@ fun AppearanceSettings(
                             )
                         },
                         onClick = { showPlayerBackgroundDialog = true },
-                    enabled = !isFullArtStyle && !isImmersiveStyle,
-                ),
+                        enabled = !isFullArtStyle && !isImmersiveStyle,
+                    ),
                     if (playerBackground == PlayerBackgroundStyle.BLUR && !isFullArtStyle && !isImmersiveStyle) {
                         Material3SettingsItem(
                             icon = painterResource(R.drawable.gradient),
@@ -1701,8 +1808,8 @@ fun AppearanceSettings(
                             )
                         },
                         onClick = { onCropAlbumArtChange(!cropAlbumArt) },
-                    enabled = !isFullArtStyle && !isImmersiveStyle,
-                ),
+                        enabled = !isFullArtStyle && !isImmersiveStyle,
+                    ),
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.palette),
                         title = { Text(stringResource(R.string.player_buttons_style)) },
@@ -1733,24 +1840,7 @@ fun AppearanceSettings(
                             )
                         },
                         onClick = { showPlayerButtonShapeDialog = true },
-                        enabled = !isImmersiveStyle,
-                    ),
-
-                    Material3SettingsItem(
-                        icon = painterResource(R.drawable.palette),
-                        title = { Text(stringResource(R.string.appearance_player_style)) },
-                        description = {
-                            Text(
-                                stringResource(
-                                    when (playerStyle) {
-                                        PlayerStyle.DEFAULT -> R.string.appearance_player_style_default
-                                        PlayerStyle.FULLART -> R.string.appearance_player_style_full_art
-                                        PlayerStyle.SPOTIFY -> R.string.appearance_player_style_immersive
-                                    },
-                                ),
-                            )
-                        },
-                        onClick = { showPlayerStyleDialog = true },
+                        enabled = !isMinimalStyle && !isImmersiveStyle,
                     ),
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.sliders),
@@ -1779,7 +1869,7 @@ fun AppearanceSettings(
                             )
                         },
                         onClick = { showSliderOptionDialog = true },
-                        enabled = !isImmersiveStyle,
+                        enabled = !isMinimalStyle && !isImmersiveStyle,
                     ),
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.swipe),
@@ -2270,6 +2360,27 @@ fun AppearanceSettings(
                             )
                         },
                         onClick = { onForceBottomNavChange(!forceBottomNav) },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.nav_bar),
+                        title = { Text(stringResource(R.string.force_portrait_ui)) },
+                        trailingContent = {
+                            Switch(
+                                checked = forcePortraitUi,
+                                onCheckedChange = onForcePortraitUiChange,
+                                thumbContent = {
+                                    Icon(
+                                        painter =
+                                            painterResource(
+                                                id = if (forcePortraitUi) R.drawable.check else R.drawable.close,
+                                            ),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SwitchDefaults.IconSize),
+                                    )
+                                },
+                            )
+                        },
+                        onClick = { onForcePortraitUiChange(!forcePortraitUi) },
                     ),
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.nav_bar),

@@ -62,11 +62,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.painterResource
+import com.metrolist.music.ui.icons.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -378,6 +379,9 @@ fun OnlineSearchResult(
             placeholder = {
                 Text(
                     text = stringResource(R.string.search_yt_music),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -412,7 +416,7 @@ fun OnlineSearchResult(
                         onClick = { navController.navigate("recognition") },
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.mic),
+                            painter = painterResource(R.drawable.ic_music_recognition),
                             contentDescription = stringResource(R.string.recognize_music),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

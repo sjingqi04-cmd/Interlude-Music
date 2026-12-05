@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 现代声波音符识别图标：中心音符共振圆环配合对称律动声波柱 -->
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M12,3.5a1.15,1.15 0 0,1 1.15,1.15v14.7a1.15,1.15 0 0,1 -2.3,0V4.65A1.15,1.15 0 0,1 12,3.5z"/>
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M7.6,6.4a1.1,1.1 0 0,1 1.1,1.1v9a1.1,1.1 0 0,1 -2.2,0v-9A1.1,1.1 0 0,1 7.6,6.4z"/>
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M16.4,6.4a1.1,1.1 0 0,1 1.1,1.1v9a1.1,1.1 0 0,1 -2.2,0v-9A1.1,1.1 0 0,1 16.4,6.4z"/>
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M3.5,9.6a1.05,1.05 0 0,1 1.05,1.05v2.7a1.05,1.05 0 0,1 -2.1,0v-2.7A1.05,1.05 0 0,1 3.5,9.6z"/>
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M20.5,9.6a1.05,1.05 0 0,1 1.05,1.05v2.7a1.05,1.05 0 0,1 -2.1,0v-2.7A1.05,1.05 0 0,1 20.5,9.6z"/>
+</vector>
