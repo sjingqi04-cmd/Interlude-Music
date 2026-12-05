@@ -29,6 +29,10 @@ jobs:
     if: github.actor != 'dependabot[bot]' && github.actor != 'renovate[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Forks without signing secrets still build; they just skip signing.
+      HAS_KEYSTORE: ${{ secrets.KEYSTORE != '' }}
+      HAS_DEBUG_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE != '' }}
 
     strategy:
       matrix:
@@ -71,6 +75,7 @@ jobs:
           LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
 
       - name: Sign APK
+        if: env.HAS_KEYSTORE == 'true'
         uses: ilharp/sign-android-release@v2.0.0
         with:
           releaseDir: app/build/outputs/apk/${{ matrix.variant }}/release/
@@ -81,6 +86,7 @@ jobs:
           buildToolsVersion: 36.0.0
 
       - name: Move signed APK
+        if: env.HAS_KEYSTORE == 'true'
         run: |
           OUTPUT_DIR="app/build/outputs/apk/${{ matrix.variant }}/release"
           mkdir -p "$OUTPUT_DIR/out"
@@ -92,16 +98,28 @@ jobs:
           find "$OUTPUT_DIR" -name "*-signed.apk" -o -name "*-unsigned-signed.apk" | xargs -I{} mv {} "$OUTPUT_DIR/out/$TARGET_NAME"
 
       - name: Upload Signed APK
+        if: env.HAS_KEYSTORE == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.variant == 'gms' && 'app-with-Google-Cast' || 'app-release' }}
           path: app/build/outputs/apk/${{ matrix.variant }}/release/out/*
+
+      - name: Upload Unsigned APK (no signing secrets)
+        if: env.HAS_KEYSTORE != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-release-unsigned
+          path: app/build/outputs/apk/${{ matrix.variant }}/release/*.apk
 
   build_debug:
     name: Build Debug (${{ matrix.variant }})
     if: github.actor != 'dependabot[bot]' && github.actor != 'renovate[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Forks without signing secrets still build; they just skip signing.
+      HAS_KEYSTORE: ${{ secrets.KEYSTORE != '' }}
+      HAS_DEBUG_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE != '' }}
 
     strategy:
       matrix:
@@ -133,6 +151,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Restore Persistent Keystore
+        if: env.HAS_DEBUG_KEYSTORE == 'true'
         run: |
           echo "${{ secrets.DEBUG_KEYSTORE }}" | base64 -d > ./app/persistent-debug.keystore
 
@@ -161,15 +180,23 @@ jobs:
     needs: [build_release, build_debug]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      HAS_KEYSTORE: ${{ secrets.KEYSTORE != '' }}
 
     steps:
+      - name: Skip notice
+        if: env.HAS_KEYSTORE != 'true'
+        run: echo "No signing secrets in this repo; nightly release skipped."
+
       - name: Download Signed APK
+        if: env.HAS_KEYSTORE == 'true'
         uses: actions/download-artifact@v8
         with:
           name: app-with-Google-Cast
           path: nightly
 
       - name: Publish Nightly Release
+        if: env.HAS_KEYSTORE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
